@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b1512" />
+    <meta name="description" content="3D chess in your browser. Play the computer, or send a friend a link." />
+    <meta property="og:title" content="Gambit: 3D chess" />
+    <meta property="og:description" content="Play the computer, or send a friend a link." />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="./icon-180.png" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <title>Gambit: 3D chess</title>
+  </head>
+  <body>
+    <canvas id="stage" aria-label="Chess board" data-i18n-label="board"></canvas>
+
+    <main id="menu" class="menu" hidden>
+      <div class="segments languages" role="radiogroup" aria-label="Language" data-i18n-label="language">
+        <label><input type="radio" name="lang" value="en" aria-label="English" /><span>EN</span></label>
+        <label><input type="radio" name="lang" value="pt" aria-label="Português" /><span>PT</span></label>
+      </div>
+      <header>
+        <h1>Gambit</h1>
+        <p data-i18n="tagline">Tap a piece to see where it can go.</p>
+      </header>
+      <section class="choices" id="menu-home">
+        <button class="choice primary" id="resume" hidden><b data-i18n="resume">Continue your game</b><span id="resume-detail"></span></button>
+        <button class="choice" id="go-ai"><b data-i18n="playComputer">Play the computer</b><span data-i18n="playComputerNote">Easy, medium or hard</span></button>
+        <button class="choice" id="go-online"><b data-i18n="invite">Invite a friend</b><span data-i18n="inviteNote">Send a link, play on two phones</span></button>
+        <button class="choice" id="go-local"><b data-i18n="share">Share this device</b><span data-i18n="shareNote">Two players take turns</span></button>
+      </section>
+      <section class="setup" id="menu-ai" hidden>
+        <fieldset>
+          <legend data-i18n="level">Level</legend>
+          <div class="segments">
+            <label><input type="radio" name="level" value="easy" checked /><span data-i18n="easy">Easy</span></label>
+            <label><input type="radio" name="level" value="medium" /><span data-i18n="medium">Medium</span></label>
+            <label><input type="radio" name="level" value="hard" /><span data-i18n="hard">Hard</span></label>
+          </div>
+          <p class="note" id="level-note"></p>
+        </fieldset>
+        <fieldset>
+          <legend data-i18n="youPlay">You play</legend>
+          <div class="segments">
+            <label><input type="radio" name="ai-color" value="w" checked /><span data-i18n="white">White</span></label>
+            <label><input type="radio" name="ai-color" value="b" /><span data-i18n="black">Black</span></label>
+            <label><input type="radio" name="ai-color" value="random" /><span data-i18n="random">Random</span></label>
+          </div>
+        </fieldset>
+        <div class="row"><button class="quiet" data-home data-i18n="back">Back</button><button class="solid" id="start-ai" data-i18n="start">Start game</button></div>
+      </section>
+      <section class="setup" id="menu-online" hidden>
+        <fieldset>
+          <legend data-i18n="youPlay">You play</legend>
+          <div class="segments">
+            <label><input type="radio" name="online-color" value="w" checked /><span data-i18n="white">White</span></label>
+            <label><input type="radio" name="online-color" value="b" /><span data-i18n="black">Black</span></label>
+            <label><input type="radio" name="online-color" value="random" /><span data-i18n="random">Random</span></label>
+          </div>
+          <p class="note" data-i18n="whiteFirst">White moves first. Your friend gets the other side.</p>
+        </fieldset>
+        <div class="row"><button class="quiet" data-home data-i18n="back">Back</button><button class="solid" id="start-online" data-i18n="createInvite">Create invite</button></div>
+      </section>
+    </main>
+
+    <div id="game" hidden>
+      <header class="bar top" id="top-bar">
+        <button class="icon" id="to-menu" aria-label="Menu" data-i18n-label="menu"></button>
+        <div class="player" id="player-top"></div>
+        <button class="icon" id="sound" aria-label="Sound" data-i18n-label="sound"></button>
+      </header>
+      <footer class="bottom" id="bottom-bar">
+        <div class="player" id="player-bottom"></div>
+        <div class="caption" id="caption" role="status" aria-live="polite"></div>
+        <nav class="tools">
+          <button id="undo"></button>
+          <button id="hint"></button>
+          <button id="view"></button>
+          <button id="flip"></button>
+          <button id="resign"></button>
+        </nav>
+      </footer>
+    </div>
+
+    <dialog id="invite" class="card">
+      <h2 data-i18n="invite">Invite a friend</h2>
+      <p data-i18n="inviteText">They open this link and the game starts.</p>
+      <canvas id="qr" width="200" height="200" aria-label="QR code of the invite link" data-i18n-label="qr"></canvas>
+      <output id="invite-link"></output>
+      <div class="row"><button class="quiet" id="copy-link" data-i18n="copyLink">Copy link</button><button class="solid" id="share-link" data-i18n="shareLink">Share</button></div>
+      <p class="waiting" id="invite-status"><i></i><span data-i18n="waitingFriend">Waiting for your friend</span></p>
+      <button class="text" id="cancel-invite" data-i18n="cancelInvite">Cancel invite</button>
+    </dialog>
+
+    <dialog id="promotion" class="card">
+      <h2 data-i18n="promote">Promote your pawn</h2>
+      <div class="promote" id="promote-choices"></div>
+    </dialog>
+
+    <dialog id="confirm" class="card">
+      <h2 id="confirm-title"></h2>
+      <p id="confirm-text"></p>
+      <div class="row"><button class="quiet" id="confirm-no" data-i18n="keepPlaying">Keep playing</button><button class="solid danger" id="confirm-yes"></button></div>
+    </dialog>
+
+    <dialog id="result" class="card">
+      <h2 id="result-title"></h2>
+      <p id="result-text"></p>
+      <div class="row"><button class="quiet" id="result-look" data-i18n="seeBoard">See board</button><button class="solid" id="result-again" data-i18n="playAgain">Play again</button></div>
+      <button class="text" id="result-menu" data-i18n="toMenu">Back to menu</button>
+    </dialog>
+
+    <div id="toast" role="status" hidden></div>
+    <noscript>Gambit needs JavaScript to draw the board.</noscript>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

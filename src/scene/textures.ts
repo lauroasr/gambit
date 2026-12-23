@@ -1,0 +1,123 @@
+import { CanvasTexture, RepeatWrapping, SRGBColorSpace, type Texture } from 'three';
+
+/** Small seeded generator so the marble looks the same on every load. */
+function seeded(seed: number): () => number {
+  let s = seed;
+  return () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
+/** Tileable value noise on a `period`-sized lattice. */
+function valueNoise(random: () => number, period: number): (x: number, y: number) => number {
+  const lattice = Float32Array.from({ length: period * period }, random);
+  const at = (x: number, y: number): number => lattice[(y % period) * period + (x % period)];
+  return (x, y) => {
+    const xi = Math.floor(x);
+    const yi = Math.floor(y);
+    const fx = x - xi;
+    const fy = y - yi;
+    const u = fx * fx * (3 - 2 * fx);
+    const v = fy * fy * (3 - 2 * fy);
+    const top = at(xi, yi) * (1 - u) + at(xi + 1, yi) * u;
+    const bottom = at(xi, yi + 1) * (1 - u) + at(xi + 1, yi + 1) * u;
+    return top * (1 - v) + bottom * v;
+  };
+}
+
+type Rgb = readonly [number, number, number];
+
+export interface MarbleStyle {
+  base: Rgb;
+  shade: Rgb;
+  vein: Rgb;
+  /** 0 to 1: how strongly veins show. */
+  veins: number;
+  seed: number;
+}
+
+/** Paints a tileable marble with cloudy depth and thin ridged veins. */
+export function marble(style: MarbleStyle, size = 512): Texture {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext('2d') as CanvasRenderingContext2D;
+  const image = ctx.createImageData(size, size);
+  const random = seeded(style.seed);
+  const octaves = [4, 8, 16, 32, 64].map((period) => ({ period, noise: valueNoise(random, period) }));
+  const fbm = (x: number, y: number): number => {
+    let sum = 0;
+    let amp = 0.5;
+    for (const { period, noise } of octaves) {
+      sum += amp * noise((((x % 1) + 1) % 1) * period, (((y % 1) + 1) % 1) * period);
+      amp *= 0.5;
+    }
+    return sum;
+  };
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const v = y / size;
+      const warp = fbm(u, v);
+      const cloud = fbm(u + warp * 0.35, v + warp * 0.2);
+      const ridge = 1 - Math.abs(fbm(u + cloud * 0.3, v + warp * 0.4) - 0.48) * 14;
+      const vein = Math.max(0, ridge) ** 3 * style.veins;
+      const shade = Math.min(1, Math.max(0, (cloud - 0.25) * 1.9));
+      const i = (y * size + x) * 4;
+      for (let c = 0; c < 3; c++) {
+        const ground = style.shade[c] + (style.base[c] - style.shade[c]) * shade;
+        image.data[i + c] = ground + (style.vein[c] - ground) * vein;
+      }
+      image.data[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(image, 0, 0);
+  const texture = new CanvasTexture(canvas);
+  texture.wrapS = texture.wrapT = RepeatWrapping;
+  texture.colorSpace = SRGBColorSpace;
+  texture.anisotropy = 8;
+  return texture;
+}
+
+/** Soft round sprite, bright in the middle. */
+export function glow(size = 128, inner = 0): Texture {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext('2d') as CanvasRenderingContext2D;
+  const half = size / 2;
+  const gradient = ctx.createRadialGradient(half, half, half * inner, half, half, half);
+  gradient.addColorStop(0, 'rgba(255,255,255,1)');
+  gradient.addColorStop(0.45, 'rgba(255,255,255,0.35)');
+  gradient.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, size, size);
+  return new CanvasTexture(canvas);
+}
+
+/** File letters and rank numbers for the frame, drawn once for each side. */
+export function coordinates(span: number, inset: number, color: string, size = 2048): Texture {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext('2d') as CanvasRenderingContext2D;
+  const unit = size / span;
+  ctx.fillStyle = color;
+  ctx.font = `${unit * 0.27}px Marcellus, serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const middle = size / 2;
+  for (const turned of [false, true]) {
+    ctx.save();
+    ctx.translate(middle, middle);
+    if (turned) ctx.rotate(Math.PI);
+    for (let i = 0; i < 8; i++) {
+      const offset = (i - 3.5) * unit;
+      ctx.fillText('abcdefgh'[turned ? 7 - i : i], offset, inset * unit);
+      ctx.fillText(String(turned ? i + 1 : 8 - i), -inset * unit, offset);
+    }
+    ctx.restore();
+  }
+  const texture = new CanvasTexture(canvas);
+  texture.colorSpace = SRGBColorSpace;
+  texture.anisotropy = 8;
+  return texture;
+}
