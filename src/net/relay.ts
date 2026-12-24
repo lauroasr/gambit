@@ -16,30 +16,35 @@ export class Relay {
   onMessage: (message: RelayMessage) => void = () => undefined;
   onStatus: (connected: boolean) => void = () => undefined;
   private clients: MqttClient[] = [];
+  private open: (() => MqttClient[]) | null = null;
   private closed = false;
 
   async connect(filter: string, brokers: readonly string[] = BROKERS): Promise<void> {
     const { default: mqtt } = await import('mqtt');
     if (this.closed) return;
-    this.clients = brokers.map((url) => {
-      const client = mqtt.connect(url, {
-        protocolVersion: 5,
-        clean: true,
-        keepalive: 20,
-        reconnectPeriod: 2500,
-        connectTimeout: 10_000,
-        queueQoSZero: false,
+    this.open = () =>
+      brokers.map((url) => {
+        const client = mqtt.connect(url, {
+          protocolVersion: 5,
+          clean: true,
+          keepalive: 20,
+          reconnectPeriod: 2500,
+          connectTimeout: 10_000,
+          queueQoSZero: false,
+        });
+        client.on('connect', () => {
+          client.subscribe(filter, { qos: 1 });
+          this.onStatus(true);
+        });
+        client.on('message', (topic, payload, packet) => {
+          if (payload.length) this.onMessage({ topic, payload, retained: packet.retain });
+        });
+        client.on('close', () => this.onStatus(this.connected));
+        // Failures surface through `close`; the client keeps retrying by itself.
+        client.on('error', () => undefined);
+        return client;
       });
-      client.on('connect', () => {
-        client.subscribe(filter, { qos: 1 });
-        this.onStatus(true);
-      });
-      client.on('message', (topic, payload, packet) => this.onMessage({ topic, payload, retained: packet.retain }));
-      client.on('close', () => this.onStatus(this.connected));
-      // Failures surface through `close`; the client keeps retrying by itself.
-      client.on('error', () => undefined);
-      return client;
-    });
+    this.clients = this.open();
   }
 
   get connected(): boolean {
@@ -58,14 +63,20 @@ export class Relay {
     }
   }
 
-  /** Reconnects at once instead of waiting for a stale socket to time out. */
-  refresh(): void {
-    for (const client of this.clients) if (!client.connected) client.reconnect();
+  /**
+   * Starts over with new sockets. After a phone sleeps, the old ones can look
+   * connected for half a minute while carrying nothing.
+   */
+  restart(): void {
+    if (!this.open || this.closed) return;
+    for (const client of this.clients) client.end(true);
+    this.clients = this.open();
   }
 
-  close(): void {
+  /** Disconnects. With `flush`, whatever was just published is sent first. */
+  close(flush = false): void {
     this.closed = true;
-    for (const client of this.clients) client.end(true);
+    for (const client of this.clients) client.end(!flush);
     this.clients = [];
   }
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type RoomState, createState, merge, myColor, parseSnapshot, startRematch, toSnapshot } from '../src/net/protocol';
+import { type RoomState, createState, merge, myColor, parseSnapshot, reseat, startRematch, toSnapshot } from '../src/net/protocol';
 import { createSecret, deriveKeys, isSecret, open, seal } from '../src/net/secret';
 
 const pair = (): [RoomState, RoomState] => {
@@ -79,6 +79,51 @@ describe('room protocol', () => {
     for (const bad of [null, 1, {}, { ...toSnapshot(host), moves: ['x'] }, { ...toSnapshot(host), hostColor: 'r' }]) {
       expect(parseSnapshot(bad)).toBeNull();
     }
+  });
+});
+
+describe('room protocol, after review', () => {
+  const line = ['f2f3', 'e7e5', 'g2g4', 'd8h4'];
+
+  it('never lets a peer play your moves', () => {
+    const host = merge(createState('H', 'host', 'w'), toSnapshot(createState('G', 'guest', 'w')));
+    const forged = { ...toSnapshot(createState('G', 'guest', 'w')), moves: line };
+    expect(merge(host, forged).moves).toEqual([]);
+    expect(merge(host, { ...forged, moves: ['f2f3'] }).moves).toEqual([]);
+    expect(merge(play(host, 'f2f3'), { ...forged, moves: line.slice(0, 2) }).moves).toEqual(line.slice(0, 2));
+  });
+
+  it('lets a device that lost its last save catch up', () => {
+    const host = merge(createState('H', 'host', 'w'), toSnapshot(createState('G', 'guest', 'w')));
+    const ahead = { ...toSnapshot(createState('G', 'guest', 'w')), moves: line.slice(0, 2) };
+    expect(merge(host, ahead, true).moves).toEqual(line.slice(0, 2));
+  });
+
+  it('ignores a move that crossed a resignation', () => {
+    let [host, guest] = pair();
+    guest = play(guest, 'e2e4');
+    host = { ...host, resigned: 'b' };
+    expect(merge(host, toSnapshot(guest)).moves).toEqual([]);
+    expect(merge(guest, toSnapshot(host))).toMatchObject({ resigned: 'b', moves: ['e2e4'] });
+  });
+
+  it('hands the seat to a visitor, and unseats the old guest even if ahead', () => {
+    let [host, guest] = pair();
+    let visitor = merge(createState('V', 'guest', 'w'), toSnapshot(host));
+    expect(visitor.role).toBe('watcher');
+    guest = play(guest, 'e2e4');
+    host = reseat(host, 'V');
+    visitor = merge(visitor, toSnapshot(host));
+    expect([visitor.role, myColor(visitor)]).toEqual(['guest', 'w']);
+    guest = merge(guest, toSnapshot(host));
+    expect(guest).toMatchObject({ role: 'watcher', moves: [] });
+    host = merge(host, toSnapshot(play(visitor, 'd2d4')));
+    expect(host.moves).toEqual(['d2d4']);
+  });
+
+  it('tells a late guest that the invite was cancelled', () => {
+    const host = { ...createState('H', 'host', 'w'), closed: true };
+    expect(merge(createState('G', 'guest', 'w'), toSnapshot(host))).toMatchObject({ closed: true, synced: false });
   });
 });
 

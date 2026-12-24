@@ -5,7 +5,11 @@ interface GambitWindow {
   gambit: {
     busy: boolean;
     match: { current: { moves: string[]; turn: string } };
-    stage: { squareOnScreen: (square: string, height: number) => { x: number; y: number } };
+    stage: {
+      squareOnScreen: (square: string, height: number) => { x: number; y: number };
+      pieces: Map<string, { position: { y: number } }>;
+      scene: { children: { kind?: string }[] };
+    };
   };
 }
 
@@ -34,6 +38,21 @@ export class Table {
 
   async expectMoves(count: number): Promise<void> {
     await expect.poll(async () => (await this.moves()).length, { timeout: 30_000 }).toBe(count);
+  }
+
+  /** Squares whose piece hangs in the air. */
+  floating(): Promise<string[]> {
+    return this.page.evaluate(() => {
+      const { pieces } = (window as unknown as GambitWindow).gambit.stage;
+      return [...pieces].filter(([, piece]) => piece.position.y > 0.01).map(([square]) => square);
+    });
+  }
+
+  /** Piece models in the scene, including any the board has lost track of. */
+  models(): Promise<number> {
+    return this.page.evaluate(
+      () => (window as unknown as GambitWindow).gambit.stage.scene.children.filter((child) => child.kind).length,
+    );
   }
 
   /** Waits until no move is being animated. */

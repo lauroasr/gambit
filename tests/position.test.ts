@@ -33,6 +33,12 @@ describe('move generator', () => {
     expect([pos.lo, pos.hi, pos.evaluate()]).toEqual(before);
   });
 
+  it('lets the king take when the other attacker is pinned', () => {
+    // The e7 bishop is pinned by the e1 rook, so only the king can take on d8.
+    const pos = new Position('3Rk3/4b3/8/8/8/8/8/4R1K1 b - - 0 1');
+    expect(pos.exchange(squareIndex('d8'))).toBe(500);
+  });
+
   it('values exchanges on a square', () => {
     // Pawn takes a defended knight: wins 320, loses the pawn.
     const pos = new Position('4k3/2p5/3n4/4P3/8/8/8/4K3 w - - 0 1');

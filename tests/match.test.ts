@@ -20,6 +20,7 @@ describe('Match', () => {
 
   it('explains blocked, pinned and in-check pieces', () => {
     expect(new Match().explain('a1').detail).toMatch(/^Blocked/);
+    expect(new Match().explain('e1').detail).toMatch(/^Blocked/);
     // 1.e4 e5 2.d4 Bb4+ : the b1 knight may block, the a1 rook cannot help.
     const check = Match.from(['e2e4', 'e7e5', 'd2d4', 'f8b4']);
     expect(check.explain('a1').detail).toMatch(/in check/);

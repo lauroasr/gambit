@@ -1,4 +1,5 @@
 import type { Color, PieceSymbol } from 'chess.js';
+import { storage } from './storage';
 
 export type Lang = 'en' | 'pt';
 export type DrawReason = 'stalemate' | 'material' | 'repetition' | 'fifty';
@@ -19,7 +20,6 @@ const EN_STATIC = {
   pageTitle: 'Gambit: 3D chess',
   tagline: 'Tap a piece to see where it can go.',
   language: 'Language',
-  resume: 'Continue your game',
   playComputer: 'Play the computer',
   playComputerNote: 'Easy, medium or hard',
   invite: 'Invite a friend',
@@ -41,7 +41,6 @@ const EN_STATIC = {
   inviteText: 'They open this link and the game starts.',
   copyLink: 'Copy link',
   shareLink: 'Share',
-  waitingFriend: 'Waiting for your friend',
   cancelInvite: 'Cancel invite',
   promote: 'Promote your pawn',
   keepPlaying: 'Keep playing',
@@ -59,7 +58,6 @@ const PT_STATIC: Record<StaticKey, string> = {
   pageTitle: 'Gambit: xadrez 3D',
   tagline: 'Toque em uma peça para ver aonde ela pode ir.',
   language: 'Idioma',
-  resume: 'Continuar a partida',
   playComputer: 'Jogar contra o computador',
   playComputerNote: 'Fácil, médio ou difícil',
   invite: 'Convidar um amigo',
@@ -81,7 +79,6 @@ const PT_STATIC: Record<StaticKey, string> = {
   inviteText: 'É só abrir este link para a partida começar.',
   copyLink: 'Copiar link',
   shareLink: 'Compartilhar',
-  waitingFriend: 'Esperando seu amigo',
   cancelInvite: 'Cancelar convite',
   promote: 'Promova seu peão',
   keepPlaying: 'Continuar jogando',
@@ -114,7 +111,16 @@ export interface Messages {
   levelNote: Record<LevelName, string>;
   draw: Record<DrawReason, string>;
   key: { move: string; capture: string; risky: string };
-  tools: { undo: string; hint: string; top: string; threeD: string; turn: string; resign: string };
+  tools: {
+    undo: string;
+    hint: string;
+    top: string;
+    threeD: string;
+    turn: string;
+    resign: string;
+    rematch: string;
+  };
+  resume: string;
   you: string;
   computer: string;
   friend: string;
@@ -123,6 +129,21 @@ export interface Messages {
   online: string;
   away: string;
   connecting: string;
+  offline: string;
+  waitingFriend: string;
+  cannotConnect: string;
+  inviteClosed: string;
+  inviteClosedNote: string;
+  watching: (title: string) => string;
+  watchingTitle: string;
+  watchingNote: string;
+  visitorTitle: string;
+  visitorText: string;
+  visitorAccept: string;
+  visitorDecline: string;
+  seated: string;
+  aiFailed: string;
+  aiFailedNote: string;
   savedAi: (level: LevelName) => string;
   savedOnline: string;
   savedLocal: string;
@@ -231,7 +252,8 @@ const en: Messages = {
     fifty: 'Fifty moves without a capture or pawn move.',
   },
   key: { move: 'Can move here', capture: 'Can capture', risky: 'You could lose it' },
-  tools: { undo: 'Undo', hint: 'Hint', top: 'Top view', threeD: '3D view', turn: 'Turn', resign: 'Resign' },
+  tools: { undo: 'Undo', hint: 'Hint', top: 'Top view', threeD: '3D view', turn: 'Turn', resign: 'Resign', rematch: 'Rematch' },
+  resume: 'Continue your game',
   you: 'You',
   computer: 'Computer',
   friend: 'Friend',
@@ -240,6 +262,21 @@ const en: Messages = {
   online: 'online',
   away: 'away',
   connecting: 'connecting',
+  offline: 'no connection',
+  waitingFriend: 'Waiting for your friend',
+  cannotConnect: 'Cannot connect. Try another network, such as mobile data.',
+  inviteClosed: 'Invite cancelled',
+  inviteClosedNote: 'Your friend withdrew this invite. Ask for a new link.',
+  watching: (title) => `Watching: ${title}`,
+  watchingTitle: 'You are watching',
+  watchingNote: 'Two players already have the seats in this game.',
+  visitorTitle: 'Give away the seat?',
+  visitorText: 'Your friend is away, and someone else opened the link. If it is your friend in another browser, let them in.',
+  visitorAccept: 'Let them in',
+  visitorDecline: 'Keep waiting',
+  seated: 'You have a seat now. Good luck!',
+  aiFailed: 'The computer did not load',
+  aiFailedNote: 'Your game is saved. Reload the page to go on.',
   savedAi: (level) => `Computer, ${level}`,
   savedOnline: 'Online with a friend',
   savedLocal: 'On this device',
@@ -342,7 +379,7 @@ const pt: Messages = {
   stuck: {
     kingInCheck: 'Nenhuma casa segura. Bloqueie o xeque ou capture quem ataca.',
     inCheck: 'Seu rei está em xeque, e esta peça não pode ajudar.',
-    pinned: 'Cravada. Se ela sair, seu rei fica exposto.',
+    pinned: 'Peça cravada. Se ela sair, seu rei fica exposto.',
     kingBoxed: 'Nenhuma casa segura para ir agora.',
     blocked: 'Sem saída por enquanto.',
   },
@@ -358,7 +395,8 @@ const pt: Messages = {
     fifty: 'Cinquenta lances sem captura nem lance de peão.',
   },
   key: { move: 'Pode ir', capture: 'Pode capturar', risky: 'Pode perder a peça' },
-  tools: { undo: 'Desfazer', hint: 'Dica', top: 'De cima', threeD: 'Em 3D', turn: 'Girar', resign: 'Desistir' },
+  tools: { undo: 'Desfazer', hint: 'Dica', top: 'De cima', threeD: 'Em 3D', turn: 'Girar', resign: 'Desistir', rematch: 'Revanche' },
+  resume: 'Continuar a partida',
   you: 'Você',
   computer: 'Computador',
   friend: 'Amigo',
@@ -367,6 +405,22 @@ const pt: Messages = {
   online: 'online',
   away: 'ausente',
   connecting: 'conectando',
+  offline: 'sem conexão',
+  waitingFriend: 'Esperando seu amigo',
+  cannotConnect: 'Sem conexão. Tente outra rede, como os dados móveis.',
+  inviteClosed: 'Convite cancelado',
+  inviteClosedNote: 'Seu amigo cancelou este convite. Peça um novo link.',
+  watching: (title) => `Assistindo: ${title[0].toLowerCase()}${title.slice(1)}`,
+  watchingTitle: 'Você está assistindo',
+  watchingNote: 'Esta partida já tem dois jogadores.',
+  visitorTitle: 'Ceder o lugar?',
+  visitorText:
+    'Seu amigo está ausente, e outra pessoa abriu o link. Se for o seu amigo em outro navegador, deixe entrar.',
+  visitorAccept: 'Deixar entrar',
+  visitorDecline: 'Continuar esperando',
+  seated: 'Agora você está na partida. Boa sorte!',
+  aiFailed: 'O computador não carregou',
+  aiFailedNote: 'Sua partida está salva. Recarregue a página para continuar.',
   savedAi: (level) => `Computador, ${pt.level[level]}`,
   savedOnline: 'Online com um amigo',
   savedLocal: 'Neste aparelho',
@@ -439,7 +493,7 @@ export const t = (): Messages => CATALOG[current];
 
 /** Uses the player's earlier choice, or else the browser's language. */
 export function detectLang(): Lang {
-  const saved = localStorage.getItem(STORAGE_KEY);
+  const saved = storage.get(STORAGE_KEY);
   if (saved === 'en' || saved === 'pt') return saved;
   return navigator.language.toLowerCase().startsWith('pt') ? 'pt' : 'en';
 }
@@ -452,7 +506,7 @@ export function setLang(next: Lang): void {
 /** Switches language, remembers it, and rewrites the fixed text in the page. */
 export function applyLang(next: Lang): void {
   setLang(next);
-  localStorage.setItem(STORAGE_KEY, next);
+  storage.set(STORAGE_KEY, next);
   const { fixed } = t();
   document.documentElement.lang = next === 'pt' ? 'pt-BR' : 'en';
   document.title = fixed.pageTitle;

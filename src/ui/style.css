@@ -31,7 +31,7 @@ button:disabled { opacity: 0.35; cursor: default; }
   position: fixed; inset: 0; display: flex; flex-direction: column; justify-content: space-between; gap: 24px;
   padding: calc(env(safe-area-inset-top) + 28px) 20px calc(env(safe-area-inset-bottom) + 24px);
   background: linear-gradient(to bottom, rgb(11 21 18 / 0.9), rgb(11 21 18 / 0.6) 18%, transparent 34%, transparent 42%, rgb(11 21 18 / 0.94) 78%);
-  pointer-events: none; animation: fade 0.6s both;
+  pointer-events: none; animation: fade 0.6s both; overflow-y: auto;
 }
 .menu > * { pointer-events: auto; width: 100%; max-width: 420px; }
 .menu header { pointer-events: none; }
@@ -46,6 +46,8 @@ button:disabled { opacity: 0.35; cursor: default; }
 .choice span { color: var(--muted); font-size: 0.92rem; }
 .choice:hover { background: rgb(28 54 45 / 0.92); border-color: var(--brass); }
 .choice:active, .solid:active, .quiet:active { transform: scale(0.98); }
+.resumes { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.resumes:empty { display: none; }
 .choice.primary { background: var(--brass); border-color: var(--brass); color: #1a1406; }
 .choice.primary span { color: #4b3a14; }
 .setup, .card { background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: 20px; }
@@ -76,10 +78,11 @@ legend { padding: 0; margin-bottom: 8px; font-weight: 600; }
 #game { position: fixed; inset: 0; pointer-events: none; animation: fade 0.5s both; }
 #game > * { pointer-events: auto; }
 .bar.top {
-  position: absolute; inset: 0 0 auto; display: grid; grid-template-columns: 44px 1fr 44px; align-items: center; gap: 6px;
+  position: absolute; inset: 0 0 auto; display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px 44px; align-items: center; gap: 6px;
   padding: calc(env(safe-area-inset-top) + 8px) 8px 8px;
 }
 .icon { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 12px; color: var(--muted); }
+.icon.language { font-size: 0.86rem; font-weight: 700; }
 .icon:hover { color: var(--ivory); background: rgb(255 255 255 / 0.07); }
 svg { width: 24px; height: 24px; display: block; }
 .player { display: flex; align-items: center; gap: 9px; min-height: 40px; min-width: 0; padding: 0 12px; border-radius: 12px; border: 1px solid transparent; transition: background 0.3s, border-color 0.3s; }
@@ -126,7 +129,9 @@ svg { width: 24px; height: 24px; display: block; }
 #qr { width: 184px; height: 184px; border-radius: 14px; background: var(--ivory); display: block; margin: 0 auto 14px; }
 #invite-link { display: block; padding: 10px 12px; margin-bottom: 12px; border-radius: 10px; background: rgb(0 0 0 / 0.3); font-size: 0.84rem; overflow-wrap: anywhere; color: #cbd6ce; user-select: all; -webkit-user-select: all; }
 .card .waiting { display: flex; align-items: center; justify-content: center; gap: 9px; margin: 18px 0 0; }
-.waiting i { width: 9px; height: 9px; border-radius: 50%; background: var(--brass); animation: pulse 0.9s infinite alternate; }
+.waiting.failing { color: var(--amber) !important; }
+.waiting.failing i { background: var(--amber); }
+.waiting i { flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--brass); animation: pulse 0.9s infinite alternate; }
 .promote { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 18px; }
 .promote button { display: grid; justify-items: center; gap: 4px; padding: 12px 4px; border-radius: 12px; background: rgb(255 255 255 / 0.08); font-size: 0.88rem; }
 .promote button:hover { background: rgb(255 255 255 / 0.16); }
@@ -139,7 +144,7 @@ svg { width: 24px; height: 24px; display: block; }
 @keyframes rise { from { opacity: 0; transform: translateY(18px); } }
 @keyframes pulse { from { opacity: 0.35; } }
 
-/* Wide screens: panels move beside the board. */
+/* Wide screens: panels move beside the board. BESIDE in app.ts repeats this query. */
 @media (min-width: 860px) and (min-aspect-ratio: 11/10), (max-height: 520px) and (orientation: landscape) {
   .menu { justify-content: center; padding-left: clamp(24px, 7vw, 110px); background: linear-gradient(to right, rgb(11 21 18 / 0.9), rgb(11 21 18 / 0.55) 34%, transparent 60%); overflow-y: auto; }
   .menu > * { max-width: min(380px, 44vw); }
