@@ -27,7 +27,7 @@
         <p data-i18n="tagline">Tap a piece to see where it can go.</p>
       </header>
       <section class="choices" id="menu-home">
-        <button class="choice primary" id="resume" hidden><b data-i18n="resume">Continue your game</b><span id="resume-detail"></span></button>
+        <div class="resumes" id="resumes"></div>
         <button class="choice" id="go-ai"><b data-i18n="playComputer">Play the computer</b><span data-i18n="playComputerNote">Easy, medium or hard</span></button>
         <button class="choice" id="go-online"><b data-i18n="invite">Invite a friend</b><span data-i18n="inviteNote">Send a link, play on two phones</span></button>
         <button class="choice" id="go-local"><b data-i18n="share">Share this device</b><span data-i18n="shareNote">Two players take turns</span></button>
@@ -70,6 +70,7 @@
       <header class="bar top" id="top-bar">
         <button class="icon" id="to-menu" aria-label="Menu" data-i18n-label="menu"></button>
         <div class="player" id="player-top"></div>
+        <button class="icon language" id="language" aria-label="Language" data-i18n-label="language"></button>
         <button class="icon" id="sound" aria-label="Sound" data-i18n-label="sound"></button>
       </header>
       <footer class="bottom" id="bottom-bar">
@@ -91,7 +92,7 @@
       <canvas id="qr" width="200" height="200" aria-label="QR code of the invite link" data-i18n-label="qr"></canvas>
       <output id="invite-link"></output>
       <div class="row"><button class="quiet" id="copy-link" data-i18n="copyLink">Copy link</button><button class="solid" id="share-link" data-i18n="shareLink">Share</button></div>
-      <p class="waiting" id="invite-status"><i></i><span data-i18n="waitingFriend">Waiting for your friend</span></p>
+      <p class="waiting" id="invite-status"><i></i><span id="invite-text"></span></p>
       <button class="text" id="cancel-invite" data-i18n="cancelInvite">Cancel invite</button>
     </dialog>
 
@@ -103,7 +104,7 @@
     <dialog id="confirm" class="card">
       <h2 id="confirm-title"></h2>
       <p id="confirm-text"></p>
-      <div class="row"><button class="quiet" id="confirm-no" data-i18n="keepPlaying">Keep playing</button><button class="solid danger" id="confirm-yes"></button></div>
+      <div class="row"><button class="quiet" id="confirm-no"></button><button class="solid danger" id="confirm-yes"></button></div>
     </dialog>
 
     <dialog id="result" class="card">

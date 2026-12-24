@@ -508,12 +508,12 @@ export class Position {
   exchange(sq: number): number {
     const target = this.board[sq] & 7;
     if (!target) return 0;
+    // The king takes last, and only if nothing else legally can.
+    const cost = (m: Move): number => PIECE_VALUE[this.board[moveFrom(m)] & 7] || Infinity;
     const attackers = this.generate(true)
       .filter((m) => moveTo(m) === sq && (!movePromo(m) || movePromo(m) === QUEEN))
-      .sort((x, y) => PIECE_VALUE[this.board[moveFrom(x)] & 7] - PIECE_VALUE[this.board[moveFrom(y)] & 7]);
+      .sort((x, y) => cost(x) - cost(y));
     for (const m of attackers) {
-      // The king ranks as worthless in PIECE_VALUE; use it only when nothing else can take.
-      if ((this.board[moveFrom(m)] & 7) === KING && attackers.length > 1) continue;
       if (!this.make(m)) continue;
       const net = PIECE_VALUE[target] - this.exchange(sq);
       this.unmake();

@@ -1,13 +1,14 @@
 import QRCode from 'qrcode';
 import { AiClient } from './ai/client';
-import type { Level } from './ai/search';
-import { type Color, Match, type PieceSymbol, type Played, type Square, other } from './game/match';
+import type { Level, SearchResult } from './ai/search';
+import { type Color, Match, type PieceSymbol, type Played, type Square, isPlayable, other } from './game/match';
 import { IMMORTAL_GAME } from './game/showcase';
 import { type Actor, type Lang, applyLang, lang, t } from './i18n';
-import type { RoomState } from './net/protocol';
+import type { Role, RoomState } from './net/protocol';
 import { Room } from './net/room';
 import { isSecret } from './net/secret';
-import { Stage } from './scene/stage';
+import { Stage, reducedMotion } from './scene/stage';
+import { storage } from './storage';
 import { askConfirm, askPromotion, byId, renderCaption, renderPlayer, setTool, toast } from './ui/hud';
 import { icon } from './ui/icons';
 import { Sound } from './ui/sound';
@@ -22,7 +23,13 @@ interface SavedGame {
   moves: string[];
 }
 
+/** At most one unfinished game of each kind. */
+type SavedGames = Partial<Record<Mode['kind'], SavedGame>>;
+
 const SAVE_KEY = 'gambit.save';
+/** When the panels sit beside the board. The same query as in style.css. */
+const BESIDE =
+  '(min-width: 860px) and (min-aspect-ratio: 11/10), (max-height: 520px) and (orientation: landscape)';
 const POINTS: Record<PieceSymbol, number> = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 const chosen = (name: string): string =>
@@ -46,7 +53,12 @@ export class App {
   private busy = false;
   private choosing = false;
   private hinting = false;
-  private online = { game: 0, over: false };
+  private online: { game: number; over: boolean; role: Role } = { game: 0, over: false, role: 'host' };
+  /** Visitors the host chose not to seat, so they are asked about once. */
+  private readonly declined = new Set<string>();
+  /** The ending has played out and the result can be shown. */
+  private resultReady = false;
+  private aiDown = false;
   /** Animations run one after another even when moves arrive in a burst. */
   private queue: Promise<void> = Promise.resolve();
   private queued = 0;
@@ -81,7 +93,6 @@ export class App {
     byId('go-ai').onclick = (): void => this.showPanel('menu-ai');
     byId('go-online').onclick = (): void => this.showPanel('menu-online');
     byId('go-local').onclick = (): void => this.begin({ kind: 'local' });
-    byId('resume').onclick = (): void => this.resume();
     for (const back of document.querySelectorAll<HTMLElement>('[data-home]')) {
       back.onclick = (): void => this.showPanel('menu-home');
     }
@@ -89,13 +100,9 @@ export class App {
       input.onchange = (): void => this.drawMenuText();
     }
     for (const input of document.querySelectorAll<HTMLInputElement>('input[name="lang"]')) {
-      input.checked = input.value === lang();
-      input.onchange = (): void => {
-        applyLang(input.value as Lang);
-        this.drawMenuText();
-        this.drawTools();
-      };
+      input.onchange = (): void => this.changeLang(input.value as Lang);
     }
+    byId('language').onclick = (): void => this.changeLang(lang() === 'en' ? 'pt' : 'en');
     byId('start-ai').onclick = (): void =>
       this.begin({ kind: 'ai', level: chosen('level') as Level, human: chosenColor('ai-color') });
     byId('start-online').onclick = (): void => this.openRoom(Room.create(chosenColor('online-color')));
@@ -124,15 +131,20 @@ export class App {
       this.stage.setView(this.facing);
       this.render();
     };
-    byId('resign').onclick = (): void => void this.resign();
+    byId('resign').onclick = (): void => {
+      if (this.game.outcome().kind === 'playing') void this.resign();
+      else this.again();
+    };
 
     byId('copy-link').onclick = (): void => void this.copyLink();
     byId('share-link').onclick = (): void => void this.shareLink();
-    byId('cancel-invite').onclick = (): void => {
-      localStorage.removeItem(SAVE_KEY);
-      this.showMenu();
+    byId('cancel-invite').onclick = (): void => this.cancelInvite();
+    const invite = byId<HTMLDialogElement>('invite');
+    invite.oncancel = (event): void => event.preventDefault();
+    // Browsers close a dialog on a second Escape regardless. The link is still needed.
+    invite.onclose = (): void => {
+      if (this.isInviting && !invite.open) invite.showModal();
     };
-    byId<HTMLDialogElement>('invite').oncancel = (event): void => event.preventDefault();
     byId('result-look').onclick = (): void => byId<HTMLDialogElement>('result').close();
     byId('result-menu').onclick = (): void => this.showMenu();
     byId('result-again').onclick = (): void => this.again();
@@ -140,26 +152,49 @@ export class App {
 
   private facing: Color = 'w';
 
+  /** Switches language in place, during a game too. */
+  private changeLang(next: Lang): void {
+    applyLang(next);
+    this.drawMenuText();
+    this.drawTools();
+    this.render();
+    if (this.selected) this.describeSelection(this.selected);
+  }
+
   private drawTools(): void {
     const { tools } = t();
+    const over = this.mode !== null && this.game.outcome().kind !== 'playing';
+    byId('language').textContent = lang() === 'en' ? 'PT' : 'EN';
     setTool('undo', 'undo', tools.undo);
     setTool('hint', 'hint', tools.hint);
     setTool('view', 'view', this.stage.currentView === 'top' ? tools.threeD : tools.top);
     setTool('flip', 'flip', tools.turn);
-    setTool('resign', 'resign', tools.resign);
+    setTool('resign', over ? 'rematch' : 'resign', over ? tools.rematch : tools.resign);
   }
 
-  /** Fills the menu text that depends on choices or on a saved game. */
+  /** Fills the menu text that depends on choices or on saved games. */
   private drawMenuText(): void {
-    byId('level-note').textContent = t().levelNote[chosen('level') as Level];
-    const saved = this.readSave();
-    byId('resume').hidden = !saved;
-    if (!saved) return;
-    const { mode, moves } = saved;
+    for (const input of document.querySelectorAll<HTMLInputElement>('input[name="lang"]')) {
+      input.checked = input.value === lang();
+    }
     const text = t();
-    const title =
-      mode.kind === 'ai' ? text.savedAi(mode.level) : mode.kind === 'online' ? text.savedOnline : text.savedLocal;
-    byId('resume-detail').textContent = moves.length ? text.savedMove(title, Math.ceil(moves.length / 2)) : title;
+    byId('level-note').textContent = text.levelNote[chosen('level') as Level];
+    const saves = this.readSaves();
+    const buttons = [saves.online, saves.ai, saves.local].filter((saved) => saved !== undefined).map((saved) => {
+      const { mode, moves } = saved;
+      const name =
+        mode.kind === 'ai' ? text.savedAi(mode.level) : mode.kind === 'online' ? text.savedOnline : text.savedLocal;
+      const title = document.createElement('b');
+      title.textContent = text.resume;
+      const detail = document.createElement('span');
+      detail.textContent = moves.length ? text.savedMove(name, Math.ceil(moves.length / 2)) : name;
+      const button = document.createElement('button');
+      button.className = 'choice primary';
+      button.append(title, detail);
+      button.onclick = (): void => this.resume(saved);
+      return button;
+    });
+    byId('resumes').replaceChildren(...buttons);
   }
 
   private showPanel(id: 'menu-home' | 'menu-ai' | 'menu-online'): void {
@@ -186,6 +221,7 @@ export class App {
       this.stage.markLast(null);
       this.stage.markCheck(null);
       this.stage.setPosition(match.pieces(), true);
+      if (reducedMotion()) return;
       await pause(2200);
       for (const uci of IMMORTAL_GAME) {
         if (session !== this.session) return;
@@ -202,8 +238,14 @@ export class App {
     this.ai.cancel();
     if (this.mode?.kind === 'online') this.mode.room.close();
     this.mode = null;
+    this.hinting = this.aiDown = false;
+    this.resetTable();
+  }
+
+  /** Forgets animations, choices and dialogs that belong to the previous board. */
+  private resetTable(): void {
+    this.busy = this.choosing = this.resultReady = false;
     this.selected = null;
-    this.busy = this.choosing = this.hinting = false;
     this.queue = Promise.resolve();
     this.queued = 0;
     for (const dialog of document.querySelectorAll('dialog')) if (dialog.open) dialog.close();
@@ -235,17 +277,14 @@ export class App {
   private measure(): void {
     const top = byId('top-bar').getBoundingClientRect();
     const bottom = byId('bottom-bar').getBoundingClientRect();
-    const beside = bottom.width < innerWidth * 0.5;
     this.stage.setInsets(
-      beside
+      matchMedia(BESIDE).matches
         ? { top: 0, bottom: 0, left: bottom.right, right: 0 }
         : { top: top.bottom, bottom: innerHeight - bottom.top, left: 0, right: 0 },
     );
   }
 
-  private resume(): void {
-    const saved = this.readSave();
-    if (!saved) return;
+  private resume(saved: SavedGame): void {
     if (saved.mode.kind === 'online') this.openRoom(Room.join(saved.mode.secret));
     else this.begin(saved.mode, saved.moves);
   }
@@ -254,8 +293,10 @@ export class App {
   private again(): void {
     if (!this.mode) return;
     if (this.mode.kind === 'online') {
-      this.mode.room.requestRematch();
-      if (this.mode.room.state.rematch) {
+      const { room } = this.mode;
+      room.requestRematch();
+      // If the friend had already asked, the new game has begun by now.
+      if (room.state.rematch) {
         byId<HTMLDialogElement>('result').close();
         toast(t().rematchSent);
       }
@@ -263,28 +304,38 @@ export class App {
     else this.begin({ kind: 'local' });
   }
 
+  /** Stores the game for the menu, or clears its place once it is over. */
   private save(): void {
     if (!this.mode) return;
-    if (this.game.outcome().kind !== 'playing') {
-      localStorage.removeItem(SAVE_KEY);
-      return;
+    const saves = this.readSaves();
+    const { kind } = this.mode;
+    if (this.mode.kind === 'online') {
+      const { state, secret } = this.mode.room;
+      // Only games you hold a seat in are yours to continue.
+      const seated = state.synced && state.role !== 'watcher' && !state.closed;
+      if (!seated && (saves.online?.mode.kind !== 'online' || saves.online.mode.secret !== secret)) return;
+      if (seated && this.game.outcome().kind === 'playing') {
+        saves.online = { mode: { kind: 'online', secret }, moves: this.game.moves };
+      } else delete saves.online;
+    } else {
+      const playing = this.game.outcome().kind === 'playing';
+      // JSON leaves undefined out, which clears the place.
+      saves[kind] = playing ? { mode: this.mode, moves: this.game.moves } : undefined;
     }
-    const mode: SavedGame['mode'] =
-      this.mode.kind === 'online' ? { kind: 'online', secret: this.mode.room.secret } : this.mode;
-    const saved: SavedGame = { mode, moves: this.game.moves };
-    localStorage.setItem(SAVE_KEY, JSON.stringify(saved));
+    storage.set(SAVE_KEY, JSON.stringify(saves));
   }
 
-  private readSave(): SavedGame | null {
-    const text = localStorage.getItem(SAVE_KEY);
-    if (!text) return null;
+  /** Reads the saved games, dropping any that no longer make sense. */
+  private readSaves(): SavedGames {
     try {
-      const saved = JSON.parse(text) as SavedGame;
-      Match.from(saved.moves);
-      return saved;
+      const stored = JSON.parse(storage.get(SAVE_KEY) ?? '{}') as SavedGames | SavedGame;
+      // The first release kept a single game.
+      const saves: SavedGames = 'mode' in stored ? { [stored.mode.kind]: stored } : stored;
+      const sound = Object.entries(saves).filter(([, saved]) => isPlayable(saved.moves));
+      return Object.fromEntries(sound) as SavedGames;
     } catch {
-      localStorage.removeItem(SAVE_KEY);
-      return null;
+      storage.remove(SAVE_KEY);
+      return {};
     }
   }
 
@@ -305,17 +356,62 @@ export class App {
 
   private openRoom(room: Room): void {
     const { state } = room;
-    this.online = { game: state.game, over: false };
+    this.online = { game: state.game, over: false, role: state.role };
     this.begin({ kind: 'online', room }, state.moves, state.resigned);
     history.replaceState(null, '', `#join=${room.secret}`);
     room.onState = (next) => this.syncRoom(next);
-    room.onPresence = () => this.render();
-    if (state.role === 'host' && !state.guest) void this.showInvite(room);
+    room.onPresence = () => {
+      this.render();
+      this.drawInviteStatus();
+    };
+    room.onVisitor = (id) => void this.offerSeat(room, id);
+    if (this.isInviting) void this.showInvite(room);
     this.render();
     room.start().catch(() => toast(t().onlineFailed));
   }
 
+  /** True while the host still has nobody to play against. */
+  private get isInviting(): boolean {
+    if (this.mode?.kind !== 'online') return false;
+    const { role, guest } = this.mode.room.state;
+    return role === 'host' && guest === null;
+  }
+
+  private cancelInvite(): void {
+    if (this.mode?.kind !== 'online') return;
+    const { room } = this.mode;
+    const saves = this.readSaves();
+    delete saves.online;
+    storage.set(SAVE_KEY, JSON.stringify(saves));
+    // Detached first, because leaving would cut the farewell message short.
+    this.mode = null;
+    void room.cancel();
+    this.showMenu();
+  }
+
+  private drawInviteStatus(): void {
+    if (this.mode?.kind !== 'online') return;
+    const { failing } = this.mode.room.presence;
+    byId('invite-status').classList.toggle('failing', failing);
+    byId('invite-text').textContent = failing ? t().cannotConnect : t().waitingFriend;
+  }
+
+  /**
+   * Asks the host about someone who opened the link while the friend is away.
+   * It is often the friend, back in a different browser.
+   */
+  private async offerSeat(room: Room, visitor: string): Promise<void> {
+    if (this.declined.has(visitor) || this.choosing || document.querySelector('dialog[open]')) return;
+    const { visitorTitle, visitorText, visitorAccept, visitorDecline } = t();
+    const accepted = await askConfirm(visitorTitle, visitorText, visitorAccept, visitorDecline);
+    if (this.mode?.kind !== 'online' || this.mode.room !== room) return;
+    // The friend may have come back while the question was open.
+    if (accepted && !room.presence.peerOnline) room.seat(visitor);
+    else this.declined.add(visitor);
+  }
+
   private async showInvite(room: Room): Promise<void> {
+    this.drawInviteStatus();
     byId('invite-link').textContent = room.link;
     byId('share-link').hidden = !('share' in navigator);
     byId<HTMLDialogElement>('invite').showModal();
@@ -357,33 +453,31 @@ export class App {
       invite.close();
       toast(t().friendJoined);
     }
+    const roleChanged = state.role !== this.online.role;
+    if (roleChanged) toast(state.role === 'watcher' ? t().watchingTitle : t().seated);
     const color = room.color ?? 'w';
     const history = this.game.moves;
     const continues = state.game === this.online.game && history.every((move, i) => move === state.moves[i]);
     if (!continues) {
       // A new game, or a first sync that does not extend what is on the board.
       const fresh = state.game !== this.online.game;
-      this.online = { game: state.game, over: false };
+      this.online = { game: state.game, over: false, role: state.role };
       this.session++;
-      this.queue = Promise.resolve();
-      this.queued = 0;
-      this.busy = false;
-      byId<HTMLDialogElement>('result').close();
+      this.resetTable();
       this.match.current = Match.from(state.moves);
       this.stage.setPosition(this.game.pieces(), true);
       this.stage.markLast(this.game.last ?? null);
       if (fresh) toast(t().newGame(room.color));
     }
-    if (color !== this.facing && state.moves.length <= 1) {
+    this.online.role = state.role;
+    if (color !== this.facing && (roleChanged || state.moves.length <= 1)) {
       this.facing = color;
       this.stage.setView(color);
     }
     for (const uci of state.moves.slice(this.game.moves.length)) this.enqueue(this.game.play(uci));
     if (state.resigned && this.game.outcome().kind === 'playing') this.game.resign(state.resigned);
-    if (state.peerRematch && !state.rematch && this.game.outcome().kind !== 'playing') {
-      byId('result-text').textContent = t().rematchWanted;
-      byId('result-again').textContent = t().rematchAccept;
-    }
+    if (this.selected && !this.mover) this.clearSelection();
+    if (state.peerRematch && !state.rematch && this.resultReady) this.showResult();
     this.save();
     this.afterMove();
   }
@@ -396,7 +490,8 @@ export class App {
     const { turn } = this.game;
     if (this.mode.kind === 'local') return turn;
     if (this.mode.kind === 'ai') return this.mode.human === turn ? turn : null;
-    return this.mode.room.state.synced && this.mode.room.color === turn ? turn : null;
+    const { state, color } = this.mode.room;
+    return state.synced && !state.closed && color === turn ? turn : null;
   }
 
   private async tap(square: Square | null): Promise<void> {
@@ -411,7 +506,8 @@ export class App {
         promotion = await askPromotion(this.game.turn);
         if (session !== this.session) return;
         this.choosing = false;
-        if (!promotion) return;
+        // The friend may have resigned while the choice was open.
+        if (!promotion || !this.mover) return;
       }
       this.commit(from + square + (promotion ?? ''));
       return;
@@ -426,16 +522,24 @@ export class App {
       if (this.mover) {
         const { title, detail } = t().notYours(piece.type, piece.color, this.mover);
         renderCaption(title, detail);
-      }
+      } else if (this.isWatching) renderCaption(t().watchingTitle, t().watchingNote);
       return;
     }
     this.selected = square;
     const targets = this.game.targets(square);
-    const { title, detail } = this.game.explain(square);
     this.stage.select(square, targets);
     if (!targets.length) this.stage.refuse(square);
     this.sound.select();
-    renderCaption(title, detail, targets);
+    this.describeSelection(square);
+  }
+
+  private describeSelection(square: Square): void {
+    const { title, detail } = this.game.explain(square);
+    renderCaption(title, detail, this.game.targets(square));
+  }
+
+  private get isWatching(): boolean {
+    return this.mode?.kind === 'online' && this.mode.room.state.role === 'watcher';
   }
 
   private clearSelection(): void {
@@ -497,7 +601,16 @@ export class App {
 
   private async computerMove(level: Level): Promise<void> {
     const { session } = this;
-    const [result] = await Promise.all([this.ai.think(this.game.moves, level), this.queue.then(() => pause(450))]);
+    this.aiDown = false;
+    let result: SearchResult | null;
+    try {
+      [result] = await Promise.all([this.ai.think(this.game.moves, level), this.queue.then(() => pause(450))]);
+    } catch {
+      if (session !== this.session) return;
+      this.aiDown = true;
+      this.render();
+      return;
+    }
     if (session !== this.session || !result) return;
     this.enqueue(this.game.play(result.move));
     this.save();
@@ -510,9 +623,7 @@ export class App {
     if (!this.game.moves.length || this.busy) return;
     this.session++;
     this.ai.cancel();
-    this.cancelHint();
-    this.selected = null;
-    byId<HTMLDialogElement>('result').close();
+    this.resetTable();
     const undone: Played[] = [];
     do {
       const move = this.game.undo();
@@ -521,8 +632,10 @@ export class App {
     const { session } = this;
     this.busy = true;
     this.queue = (async (): Promise<void> => {
-      for (const move of undone) await this.stage.undoMove(move);
-      if (session !== this.session) return;
+      for (const move of undone) {
+        await this.stage.undoMove(move);
+        if (session !== this.session) return;
+      }
       this.busy = false;
       this.queued = 0;
       // A toppled king is only a pose; rebuild so everything stands again.
@@ -543,9 +656,10 @@ export class App {
     this.hinting = true;
     byId('hint').classList.add('busy');
     renderCaption(t().hintBusy, t().hintBusyNote);
-    const result = await this.ai.think(this.game.moves, 'hard');
+    const result = await this.ai.think(this.game.moves, 'hard').catch(() => undefined);
     byId('hint').classList.remove('busy');
     this.hinting = false;
+    if (result === undefined && session === this.session) renderCaption(t().aiFailed, t().aiFailedNote);
     if (!result || session !== this.session || count !== this.game.moves.length || this.selected) return;
     this.stage.showHint(result.move.slice(0, 2) as Square, result.move.slice(2, 4) as Square);
     renderCaption(t().hintTitle, this.game.describe(result.move));
@@ -560,6 +674,8 @@ export class App {
     const { session } = this;
     const { resignTitle, resignText, resignAction } = t();
     if (!(await askConfirm(resignTitle, resignText, resignAction)) || session !== this.session) return;
+    // The friend may have resigned or finished the game while this was open.
+    if (this.game.outcome().kind !== 'playing') return;
     if (this.mode.kind === 'online') {
       this.mode.room.resign();
       return;
@@ -579,27 +695,46 @@ export class App {
     if (session !== this.session || !this.mode) return;
     const outcome = this.game.outcome();
     if (outcome.kind === 'playing') return;
-    const me = this.mode.kind === 'ai' ? this.mode.human : this.mode.kind === 'online' ? this.mode.room.color : null;
-    const words = t();
-    let title = words.drawTitle;
-    let text = outcome.kind === 'draw' ? words.draw[outcome.reason] : '';
     if (outcome.kind === 'won') {
-      const won = me === null || me === outcome.winner;
       const loser = other(outcome.winner);
-      title = me === null ? words.sideWins(outcome.winner) : won ? words.youWin : words.youLose;
-      text = outcome.reason === 'checkmate' ? words.mateText(loser) : words.resignedText(loser);
+      const won = this.me === null || this.me === outcome.winner;
       this.stage.markCheck(this.game.kingSquare(loser));
       this.sound.end(won);
       await this.stage.finish(this.game.kingSquare(loser), won);
     } else this.sound.end(false);
     await pause(900);
     if (session !== this.session) return;
+    this.resultReady = true;
+    this.render();
+    this.showResult();
+  }
+
+  /** The one colour this device plays, or null when it plays both or neither. */
+  private get me(): Color | null {
+    if (this.mode?.kind === 'ai') return this.mode.human;
+    return this.mode?.kind === 'online' ? this.mode.room.color : null;
+  }
+
+  /** Opens the result, or refreshes it when the friend asks for a rematch. */
+  private showResult(): void {
+    const outcome = this.game.outcome();
+    if (!this.mode || outcome.kind === 'playing') return;
+    const words = t();
+    let title = words.drawTitle;
+    let text = outcome.kind === 'draw' ? words.draw[outcome.reason] : '';
+    if (outcome.kind === 'won') {
+      const { me } = this;
+      const loser = other(outcome.winner);
+      title = me === null ? words.sideWins(outcome.winner) : me === outcome.winner ? words.youWin : words.youLose;
+      text = outcome.reason === 'checkmate' ? words.mateText(loser) : words.resignedText(loser);
+    }
+    const asked = this.mode.kind === 'online' && this.mode.room.state.peerRematch;
     byId('result-title').textContent = title;
-    const wantsRematch = this.mode.kind === 'online' && this.mode.room.state.peerRematch;
-    byId('result-text').textContent = wantsRematch ? words.rematchWanted : text;
-    byId('result-again').textContent = wantsRematch ? words.rematchAccept : words.fixed.playAgain;
-    byId('result-again').hidden = this.mode.kind === 'online' && !this.mode.room.color;
-    byId<HTMLDialogElement>('result').showModal();
+    byId('result-text').textContent = asked ? words.rematchWanted : text;
+    byId('result-again').textContent = asked ? words.rematchAccept : words.fixed.playAgain;
+    byId('result-again').hidden = this.isWatching;
+    const dialog = byId<HTMLDialogElement>('result');
+    if (!dialog.open) dialog.showModal();
   }
 
   // ----- Interface -----
@@ -623,8 +758,12 @@ export class App {
     }
     byId<HTMLButtonElement>('undo').disabled = !this.game.moves.length;
     byId<HTMLButtonElement>('hint').disabled = !this.mover;
-    byId<HTMLButtonElement>('resign').disabled =
-      !playing || (this.mode.kind === 'online' && (!this.mode.room.color || !this.mode.room.state.guest));
+    const { mode } = this;
+    const alone = mode.kind === 'online' && (!mode.room.color || !mode.room.state.guest || mode.room.state.closed);
+    const waiting = mode.kind === 'online' && mode.room.state.rematch;
+    // Once the game is over, the same button asks for a rematch.
+    byId<HTMLButtonElement>('resign').disabled = alone || (!playing && (waiting || !this.resultReady));
+    this.drawTools();
     if (!this.selected) this.describeTurn();
   }
 
@@ -643,12 +782,14 @@ export class App {
   private statusOf(color: Color): string {
     const text = t();
     if (this.mode?.kind === 'ai' && color !== this.mode.human) {
-      const thinking = this.game.turn === color && this.game.outcome().kind === 'playing';
+      const thinking = !this.aiDown && this.game.turn === color && this.game.outcome().kind === 'playing';
       return thinking ? text.thinking : text.level[this.mode.level];
     }
     if (this.mode?.kind !== 'online') return '';
     const { room } = this.mode;
-    if (color === room.color) return room.presence.connected ? '' : text.connecting;
+    if (color === room.color) {
+      return room.presence.connected ? '' : room.presence.failing ? text.offline : text.connecting;
+    }
     if (!room.color || !room.state.guest) return '';
     return room.presence.peerOnline ? text.online : text.away;
   }
@@ -663,12 +804,16 @@ export class App {
       return renderCaption(text.sideWins(outcome.winner), reason);
     }
     if (outcome.kind === 'draw') return renderCaption(text.drawTitle, text.draw[outcome.reason]);
-    if (this.mode.kind === 'online' && !this.mode.room.state.synced) {
-      return renderCaption(text.joining, text.joiningNote);
+    if (this.aiDown) return renderCaption(text.aiFailed, text.aiFailedNote);
+    if (this.mode.kind === 'online') {
+      const { state, presence } = this.mode.room;
+      if (state.closed) return renderCaption(text.inviteClosed, text.inviteClosedNote);
+      if (!state.synced) return renderCaption(text.joining, presence.failing ? text.cannotConnect : text.joiningNote);
     }
     const { last, turn } = this.game;
     const actor = this.actorOf(turn);
-    const title = actor === 'you' ? text.yourTurn : text.toMove(actor, turn);
+    const whose = actor === 'you' ? text.yourTurn : text.toMove(actor, turn);
+    const title = this.isWatching ? text.watching(whose) : whose;
     if (outcome.check) return renderCaption(text.withCheck(title), text.checkNote);
     const opening = this.mover ? text.tapToSee : text.whiteStarts;
     renderCaption(title, last ? this.recount(last) : opening);

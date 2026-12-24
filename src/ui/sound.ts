@@ -1,17 +1,20 @@
+import { storage } from '../storage';
+
 /** Synthesised sounds, so there is nothing to download. */
 export class Sound {
-  enabled = localStorage.getItem('gambit.sound') !== 'off';
+  enabled = storage.get('gambit.sound') !== 'off';
   private context: AudioContext | null = null;
 
   /** Browsers only allow audio after a touch; call this from one. */
   unlock(): void {
     this.context ??= new AudioContext();
-    if (this.context.state === 'suspended') void this.context.resume();
+    // Not just 'suspended': iPhones report 'interrupted' after a call or a lock.
+    if (this.context.state !== 'running') void this.context.resume();
   }
 
   toggle(): boolean {
     this.enabled = !this.enabled;
-    localStorage.setItem('gambit.sound', this.enabled ? 'on' : 'off');
+    storage.set('gambit.sound', this.enabled ? 'on' : 'off');
     return this.enabled;
   }
 

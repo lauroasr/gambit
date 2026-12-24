@@ -1,5 +1,5 @@
 import type { Color } from 'chess.js';
-import { Match, other } from '../game/match';
+import { isPlayable, other } from '../game/match';
 
 /**
  * Both phones publish their whole view of the game, and each merges what it
@@ -21,6 +21,8 @@ export interface RoomState {
   resigned: Color | null;
   rematch: boolean;
   peerRematch: boolean;
+  /** The host withdrew the invite. */
+  closed: boolean;
   /** False for a guest until the host's first snapshot arrives. */
   synced: boolean;
 }
@@ -34,6 +36,7 @@ export interface Snapshot {
   moves: string[];
   resigned: Color | null;
   rematch: boolean;
+  closed: boolean;
 }
 
 export function createState(id: string, role: 'host' | 'guest', hostColor: Color): RoomState {
@@ -47,6 +50,7 @@ export function createState(id: string, role: 'host' | 'guest', hostColor: Color
     resigned: null,
     rematch: false,
     peerRematch: false,
+    closed: false,
     synced: role === 'host',
   };
 }
@@ -58,8 +62,8 @@ export function myColor(state: RoomState): Color | null {
 }
 
 export function toSnapshot(state: RoomState): Snapshot {
-  const { id, hostColor, guest, game, moves, resigned, rematch } = state;
-  return { v: 1, from: id, hostColor, guest, game, moves, resigned, rematch };
+  const { id, hostColor, guest, game, moves, resigned, rematch, closed } = state;
+  return { v: 1, from: id, hostColor, guest, game, moves, resigned, rematch, closed };
 }
 
 /** Checks untrusted JSON from the network. Returns null for anything malformed. */
@@ -82,50 +86,58 @@ export function parseSnapshot(value: unknown): Snapshot | null {
     moves: s.moves as string[],
     resigned: s.resigned as Color | null,
     rematch: s.rematch === true,
+    closed: s.closed === true,
   };
 }
 
-function isLegal(moves: readonly string[]): boolean {
-  try {
-    Match.from(moves);
-    return true;
-  } catch {
-    return false;
-  }
+/**
+ * Adds the peer's new move. A peer can only ever be one move ahead, their own;
+ * anything longer would include moves they chose for us. `catchUp` lifts that
+ * for a device that has just reopened and may have lost its last save.
+ */
+function extend(state: RoomState, theirs: string[], sender: Color, catchUp: boolean): string[] {
+  const mine = state.moves;
+  // Nothing counts after a resignation, even a move that crossed it on the way.
+  if (state.resigned || theirs.length <= mine.length) return mine;
+  if (!mine.every((move, i) => move === theirs[i])) return mine;
+  const sendersTurn = (mine.length % 2 === 0 ? 'w' : 'b') === sender;
+  if (!catchUp && !(sendersTurn && theirs.length === mine.length + 1)) return mine;
+  return isPlayable(theirs) ? theirs : mine;
 }
 
-const extend = (mine: string[], theirs: string[]): string[] => {
-  const longer = theirs.length > mine.length && mine.every((move, i) => move === theirs[i]);
-  return longer && isLegal(theirs) ? theirs : mine;
-};
-
 /** Folds a peer's snapshot into this device's state. Returns the same object if nothing changed. */
-export function merge(state: RoomState, snap: Snapshot): RoomState {
+export function merge(state: RoomState, snap: Snapshot, catchUp = false): RoomState {
   if (snap.from === state.id) return state;
-  const next = state.role === 'host' ? mergeAsHost(state, snap) : mergeAsGuest(state, snap);
+  const next = state.role === 'host' ? mergeAsHost(state, snap, catchUp) : mergeAsGuest(state, snap, catchUp);
   return JSON.stringify(next) === JSON.stringify(state) ? state : next;
 }
 
-function mergeAsHost(state: RoomState, snap: Snapshot): RoomState {
+function mergeAsHost(state: RoomState, snap: Snapshot, catchUp: boolean): RoomState {
   if (state.guest !== null && state.guest !== snap.from) return state;
   const next = { ...state, guest: snap.from };
   if (snap.game !== state.game) return next;
-  next.moves = extend(state.moves, snap.moves);
+  next.moves = extend(state, snap.moves, other(state.hostColor), catchUp);
   // Players may only resign for themselves.
   if (snap.resigned === other(state.hostColor)) next.resigned ??= snap.resigned;
   next.peerRematch = snap.rematch;
   return startRematch(next);
 }
 
-function mergeAsGuest(state: RoomState, snap: Snapshot): RoomState {
+/** Puts a new visitor in the guest's seat. The previous guest becomes a watcher. */
+export function reseat(state: RoomState, guest: string): RoomState {
+  return state.role === 'host' ? { ...state, guest, peerRematch: false } : state;
+}
+
+function mergeAsGuest(state: RoomState, snap: Snapshot, catchUp: boolean): RoomState {
+  if (snap.closed) return { ...state, closed: true };
   const role: Role = snap.guest === null || snap.guest === state.id ? 'guest' : 'watcher';
-  if (!state.synced || snap.game > state.game || role === 'watcher') {
-    if (!isLegal(snap.moves)) return state;
+  const seatChanged = role !== state.role;
+  if (!state.synced || snap.game > state.game || role === 'watcher' || seatChanged) {
+    if (!isPlayable(snap.moves)) return state;
     if (state.synced && snap.game < state.game) return state;
     // A watcher only ever moves forward within a game.
-    if (role === 'watcher' && state.synced && snap.game === state.game && snap.moves.length < state.moves.length) {
-      return state;
-    }
+    const older = snap.game === state.game && snap.moves.length < state.moves.length;
+    if (state.synced && !seatChanged && older) return state;
     return {
       ...state,
       role,
@@ -141,7 +153,7 @@ function mergeAsGuest(state: RoomState, snap: Snapshot): RoomState {
   }
   if (snap.game < state.game) return state;
   const guest = snap.guest ?? state.guest;
-  const next = { ...state, role, guest, moves: extend(state.moves, snap.moves), peerRematch: snap.rematch };
+  const next = { ...state, role, guest, moves: extend(state, snap.moves, state.hostColor, catchUp), peerRematch: snap.rematch };
   if (snap.resigned === state.hostColor) next.resigned ??= snap.resigned;
   return next;
 }

@@ -42,7 +42,7 @@ export interface Insets {
 }
 
 const LIFT = 0.28;
-const reducedMotion = (): boolean => matchMedia('(prefers-reduced-motion: reduce)').matches;
+export const reducedMotion = (): boolean => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 /** Studio softboxes baked into a reflection map, so stone and brass have something to reflect. */
 function studio(renderer: WebGLRenderer): Texture {
@@ -55,7 +55,8 @@ function studio(renderer: WebGLRenderer): Texture {
     mesh.position.set(...at);
     room.add(mesh);
   };
-  panel(0xffe2b4, 9, [9, 0.2, 5], [-3, 6.8, 2]);
+  // Off to one side, so neither seat nor the top view sees it mirrored in the board.
+  panel(0xffe2b4, 9, [5, 0.2, 9], [-6, 6.8, 0]);
   panel(0xffc27a, 7, [0.2, 6, 5], [-11.8, 1, 3]);
   panel(0x9fe0cf, 4, [0.2, 7, 7], [11.8, 1, -4]);
   panel(0xfff1da, 5, [8, 3, 0.2], [2, 3, 11.8]);
@@ -97,6 +98,8 @@ export class Stage {
   private stale = true;
   private cameraMove = 0;
   private maxPixelRatio = 2;
+  /** Rises when the board is rebuilt, so moves still animating know to stop. */
+  private epoch = 0;
   private slowness = 16;
   private wasActive = false;
   private readonly key = new DirectionalLight(0xffffff, 2.6);
@@ -148,6 +151,7 @@ export class Stage {
 
   /** Replaces all pieces. With `drop`, they fall into place file by file. */
   setPosition(placements: readonly Placement[], drop = false): void {
+    this.epoch++;
     this.animator.finish();
     this.deselect();
     this.markers.clearHint();
@@ -208,6 +212,7 @@ export class Stage {
     const heading = end.clone().sub(start).setY(0).normalize();
     const lean = new Vector3(heading.z, 0, -heading.x);
     const rook = move.rook;
+    const { epoch } = this;
     const travel = this.animator.run(
       duration,
       (t) => {
@@ -222,13 +227,15 @@ export class Stage {
     if (victim && move.captured) {
       const at = squarePosition(move.captured.square);
       void this.animator.run(0.001, () => undefined, easeOut, duration * 0.82).then(() => {
-        this.effects.shatter(at, PIECE_HEIGHT[victim.kind] * 0.85, CHIP_COLOR[victim.color], heading);
         this.discard(victim);
+        if (epoch !== this.epoch) return;
+        this.effects.shatter(at, PIECE_HEIGHT[victim.kind] * 0.85, CHIP_COLOR[victim.color], heading);
         this.shake = reducedMotion() ? 0 : 0.09;
         this.onImpact('capture');
       });
     }
     await travel;
+    if (epoch !== this.epoch) return;
     piece.rotation.set(0, piece.restAngle, 0);
     if (!victim) this.onImpact('move');
     if (move.promotion) await this.promote(move.to, move.promotion);
@@ -241,6 +248,7 @@ export class Stage {
     this.pieces.set(to, rook);
     const start = squarePosition(from);
     const end = squarePosition(to);
+    const { epoch } = this;
     await this.animator.run(
       0.42,
       (t) => {
@@ -250,17 +258,19 @@ export class Stage {
       easeInOut,
       delay,
     );
-    this.onImpact('move');
+    if (epoch === this.epoch) this.onImpact('move');
   }
 
   /** Spins the pawn away and the new piece in. */
   private async promote(square: Square, type: PieceSymbol): Promise<void> {
     const pawn = this.pieces.get(square);
     if (!pawn) return;
+    const { epoch } = this;
     await this.animator.run(0.22, (t) => {
       pawn.scale.setScalar(1 - t * 0.98);
       pawn.rotation.y = t * 5;
     });
+    if (epoch !== this.epoch) return;
     this.discard(pawn);
     const piece = this.place(type, pawn.color, square);
     piece.scale.setScalar(0.01);
@@ -347,8 +357,8 @@ export class Stage {
       void this.animator.run(
         0.14,
         (t) => {
-          // A move may have started from this square in the meantime.
-          if (this.pieces.get(square) === piece && !this.selected) piece.position.y = from * (1 - t);
+          // It may have moved, or been picked up again, in the meantime.
+          if (this.pieces.get(square) === piece && this.selected?.square !== square) piece.position.y = from * (1 - t);
         },
         easeIn,
       );
@@ -388,6 +398,7 @@ export class Stage {
     const king = loser ? this.pieces.get(loser) : undefined;
     if (!king) return;
     const start = king.position.clone();
+    const { epoch } = this;
     await this.animator.run(
       0.95,
       (t) => {
@@ -397,7 +408,7 @@ export class Stage {
       easeBounce,
       0.25,
     );
-    this.onImpact('move');
+    if (epoch === this.epoch) this.onImpact('move');
   }
 
   // ----- Camera -----
@@ -446,8 +457,18 @@ export class Stage {
   setShowcase(on: boolean): void {
     this.showcase = on;
     this.controls.enabled = !on;
-    if (on) this.cameraMove++;
+    if (on) {
+      this.cameraMove++;
+      this.orbit();
+    }
     this.wake();
+  }
+
+  /** Places the camera on its slow circle around the menu board. */
+  private orbit(): void {
+    const portrait = this.freeWidth() < this.freeHeight() * 0.9;
+    const azimuth = (reducedMotion() ? 0 : this.time * 0.09) + 0.5;
+    this.applyCamera(azimuth, 1.0, this.fit(Math.PI / 4, 1.0) * (portrait ? 0.8 : 0.85));
   }
 
   private currentSeat(): { azimuth: number; polar: number; distance: number } {
@@ -524,7 +545,10 @@ export class Stage {
     const dy = (this.insets.bottom - this.insets.top) / 2;
     this.camera.setViewOffset(width, height, dx, dy, width, height);
     this.camera.updateProjectionMatrix();
-    if (this.showcase) return;
+    if (this.showcase) {
+      this.orbit();
+      return;
+    }
     this.controls.enabled = true;
     this.setView(this.side, this.view, false);
   }
@@ -546,6 +570,12 @@ export class Stage {
     this.canvas.addEventListener('pointercancel', () => (down = null));
     this.canvas.addEventListener('pointermove', (event) => {
       if (event.pointerType === 'mouse' && !event.buttons) this.hover(event.clientX, event.clientY);
+    });
+    // Phones may take the graphics context away in the background. Reflections
+    // are drawn once at start, so they have to be drawn again.
+    this.canvas.addEventListener('webglcontextrestored', () => {
+      this.scene.environment = studio(this.renderer);
+      this.wake();
     });
     new ResizeObserver(() => this.resize()).observe(this.canvas);
   }
@@ -642,7 +672,8 @@ export class Stage {
     // Long gaps mean a hidden tab, not slow drawing.
     if (frameMs > 1000) return;
     this.slowness += (frameMs - this.slowness) * 0.03;
-    if (this.slowness < 30) return;
+    // Battery savers cap phones at 30 frames a second. That is not slowness.
+    if (this.slowness < 42) return;
     if (Math.min(devicePixelRatio, this.maxPixelRatio) <= 1) {
       if (this.key.castShadow) this.simplify();
       return;
@@ -667,7 +698,7 @@ export class Stage {
   private readonly frame = (now: number): void => {
     requestAnimationFrame(this.frame);
     const active =
-      this.animator.busy || this.effects.busy || this.showcase || (this.selected !== null && this.effects.drifting) || this.stale || now < this.dirtyUntil;
+      this.animator.busy || this.effects.busy || (this.showcase && !reducedMotion()) || (this.selected !== null && this.effects.drifting) || this.stale || now < this.dirtyUntil;
     // Idle frames only move dust and glows, so a phone can rest at half rate or stop.
     if (!active && (!this.effects.drifting || now - this.lastFrame < 32)) return;
     if (this.animator.busy || this.effects.busy || this.stale || now < this.dirtyUntil) this.renderer.shadowMap.needsUpdate = true;
@@ -681,9 +712,7 @@ export class Stage {
     this.effects.step(dt);
     this.markers.step(this.time);
     if (this.showcase) {
-      const portrait = this.freeWidth() < this.freeHeight() * 0.9;
-      const azimuth = this.time * 0.09 + 0.5;
-      this.applyCamera(azimuth, 1.0, this.fit(Math.PI / 4, 1.0) * (portrait ? 0.8 : 0.85));
+      if (!reducedMotion()) this.orbit();
     } else if (this.controls.enabled) this.controls.update();
     const still = this.camera.position.clone();
     if (this.shake > 0.001) {

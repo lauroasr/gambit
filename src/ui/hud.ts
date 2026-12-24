@@ -99,11 +99,12 @@ export function askPromotion(color: Color): Promise<PieceSymbol | null> {
 }
 
 /** Asks before something that cannot be taken back. */
-export function askConfirm(title: string, text: string, action: string): Promise<boolean> {
+export function askConfirm(title: string, text: string, action: string, decline = t().fixed.keepPlaying): Promise<boolean> {
   const dialog = byId<HTMLDialogElement>('confirm');
   byId('confirm-title').textContent = title;
   byId('confirm-text').textContent = text;
   byId('confirm-yes').textContent = action;
+  byId('confirm-no').textContent = decline;
   return new Promise((resolve) => {
     let yes = false;
     byId('confirm-yes').onclick = (): void => {

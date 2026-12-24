@@ -29,8 +29,8 @@ Every push to `main` is checked and published by `.github/workflows/deploy.yml`.
 
 ### Online play
 
-There is no game server. The invite link carries a random secret after the `#`. Both phones derive a channel name and an AES-GCM key from it, and exchange encrypted snapshots of the game through two public MQTT brokers (EMQX and HiveMQ). Either broker alone is enough. A third person who opens the link watches.
+There is no game server. The invite link carries a random secret after the `#`. Both phones derive a channel name and an AES-GCM key from it, and exchange encrypted snapshots of the game through two public MQTT brokers (EMQX and HiveMQ). Either broker alone is enough. A third person who opens the link watches. If the friend is away for a while, the host is asked whether that visitor may take the seat, which also covers a friend who comes back in another browser.
 
 The brokers are free public services with no uptime promise. To use your own, change `BROKERS` in `src/net/relay.ts`.
 
-Anyone with the link can read the game, and the first person to open it takes the seat, so send it only to the person you want to play.
+Anyone with the link can read the game, and the first person to open it takes the seat, so send it only to the person you want to play. Everyone with the link shares one key, so a watcher with a modified client could pose as a player; that would need signing keys per player.

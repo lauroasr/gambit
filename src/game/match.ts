@@ -163,13 +163,12 @@ export class Match {
     if (this.targets(square).length) return { title, detail: howItMoves[piece.type] };
     const check = this.chess.isCheck();
     if (check) return { title, detail: piece.type === 'k' ? stuck.kingInCheck : stuck.inCheck };
-    if (piece.type === 'k') return { title, detail: stuck.kingBoxed };
-    if (this.isPinned(square)) return { title, detail: stuck.pinned };
+    if (this.wouldExposeKing(square)) return { title, detail: piece.type === 'k' ? stuck.kingBoxed : stuck.pinned };
     return { title, detail: `${stuck.blocked} ${howItMoves[piece.type]}` };
   }
 
   /** True when the piece has somewhere to go but every move exposes its king. */
-  private isPinned(square: Square): boolean {
+  private wouldExposeKing(square: Square): boolean {
     const from = squareIndex(square);
     return new Position(this.chess.fen()).generate().some((m) => (m & 127) === from);
   }
@@ -202,5 +201,15 @@ export class Match {
     const taken: Record<Color, PieceSymbol[]> = { w: [], b: [] };
     for (const p of this.played) if (p.captured) taken[p.color].push(p.captured.type);
     return taken;
+  }
+}
+
+/** True if the moves form a legal game from the start. */
+export function isPlayable(moves: readonly string[]): boolean {
+  try {
+    Match.from(moves);
+    return true;
+  } catch {
+    return false;
   }
 }
