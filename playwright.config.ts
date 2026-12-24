@@ -18,7 +18,7 @@ export default defineConfig({
   },
   projects: [
     { name: 'phone', use: { ...devices['Pixel 7'], deviceScaleFactor: 0.5 } },
-    { name: 'desktop', use: { ...devices['Desktop Chrome'], viewport: { width: 1100, height: 700 }, deviceScaleFactor: 0.5 }, grepInvert: /@relay/, testIgnore: /review/ },
+    { name: 'desktop', use: { ...devices['Desktop Chrome'], viewport: { width: 1100, height: 700 }, deviceScaleFactor: 0.5 }, grepInvert: /@relay/, testIgnore: /review|features/ },
   ],
   webServer: process.env.GAMBIT_URL
     ? undefined

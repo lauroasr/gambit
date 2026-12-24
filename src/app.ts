@@ -1,17 +1,33 @@
 import QRCode from 'qrcode';
 import { AiClient } from './ai/client';
 import type { Level, SearchResult } from './ai/search';
-import { type Color, Match, type PieceSymbol, type Played, type Square, isPlayable, other } from './game/match';
+import { DEFAULT_RULES, type Rules, Stopwatch, fitTimes, formatClock, formatLeft, spent } from './game/clock';
+import { type Color, type Guarded, Match, type PieceSymbol, type Played, type Square, isPlayable, other } from './game/match';
 import { IMMORTAL_GAME } from './game/showcase';
 import { type Actor, type Lang, applyLang, lang, t } from './i18n';
-import type { Role, RoomState } from './net/protocol';
-import { Room } from './net/room';
+import { type Role, type RoomState, turnMs } from './net/protocol';
+import { CLAIM_AFTER_MS, Room } from './net/room';
 import { isSecret } from './net/secret';
-import { Stage, reducedMotion } from './scene/stage';
+import { type Impact, Stage, reducedMotion } from './scene/stage';
+import { type Style, saveStyle, savedStyle } from './scene/style';
 import { storage } from './storage';
-import { askConfirm, askPromotion, byId, renderCaption, renderPlayer, setTool, toast } from './ui/hud';
+import {
+  askConfirm,
+  askPromotion,
+  byId,
+  clearFlash,
+  flash,
+  renderCaption,
+  renderClock,
+  renderPlayer,
+  setTool,
+  toast,
+} from './ui/hud';
 import { icon } from './ui/icons';
 import { Sound } from './ui/sound';
+import { VERSION } from './version';
+
+type Target = ReturnType<Match['targets']>[number];
 
 type Mode =
   | { kind: 'ai'; level: Level; human: Color }
@@ -21,12 +37,30 @@ type Mode =
 interface SavedGame {
   mode: Exclude<Mode, { kind: 'online' }> | { kind: 'online'; secret: string };
   moves: string[];
+  /** Missing from saves made before 1.1, as are the next two. Online games keep these in their room. */
+  rules?: Rules;
+  times?: number[];
+  /** Milliseconds already spent on the current turn. */
+  elapsed?: number;
+}
+
+/** What a game starts from. */
+interface Start extends Partial<Omit<SavedGame, 'mode'>> {
+  resigned?: Color | null;
+  expired?: Color | null;
 }
 
 /** At most one unfinished game of each kind. */
 type SavedGames = Partial<Record<Mode['kind'], SavedGame>>;
 
 const SAVE_KEY = 'gambit.save';
+const RULES_KEY = 'gambit.rules';
+const VIBRATION_KEY = 'gambit.vibration';
+const MINUTE = 60_000;
+const LOW_MS = 30_000;
+const LAST_SECONDS_MS = 10_000;
+type Panel = 'menu-home' | 'menu-ai' | 'menu-online' | 'menu-local';
+const PANELS: readonly Panel[] = ['menu-home', 'menu-ai', 'menu-online', 'menu-local'];
 /** When the panels sit beside the board. The same query as in style.css. */
 const BESIDE =
   '(min-width: 860px) and (min-aspect-ratio: 11/10), (max-height: 520px) and (orientation: landscape)';
@@ -42,7 +76,7 @@ const chosenColor = (name: string): Color => {
 
 /** Ties the rules, the 3D stage, the opponents and the interface together. */
 export class App {
-  readonly stage = new Stage(byId<HTMLCanvasElement>('stage'));
+  readonly stage = new Stage(byId<HTMLCanvasElement>('stage'), savedStyle());
   readonly match: { current: Match } = { current: new Match() };
   private readonly sound = new Sound();
   private readonly ai = new AiClient();
@@ -53,7 +87,13 @@ export class App {
   private busy = false;
   private choosing = false;
   private hinting = false;
-  private online: { game: number; over: boolean; role: Role } = { game: 0, over: false, role: 'host' };
+  private online: { game: number; over: boolean; role: Role; tips: boolean; limit: number } = {
+    game: 0,
+    over: false,
+    role: 'host',
+    tips: true,
+    limit: 0,
+  };
   /** Visitors the host chose not to seat, so they are asked about once. */
   private readonly declined = new Set<string>();
   /** The ending has played out and the result can be shown. */
@@ -62,16 +102,24 @@ export class App {
   /** Animations run one after another even when moves arrive in a burst. */
   private queue: Promise<void> = Promise.resolve();
   private queued = 0;
+  /** Rules and clocks of games on this device. Online games keep theirs in the room. */
+  private soloRules: Rules = DEFAULT_RULES;
+  private soloTimes: number[] = [];
+  private readonly watch = new Stopwatch();
+  private vibration = storage.get(VIBRATION_KEY) !== 'off';
+  /** The turn already announced, so repeated updates stay quiet. */
+  private announced = '';
+  private lastTick = 0;
 
   constructor() {
     this.stage.onTap = (square) => void this.tap(square);
     this.stage.onImpact = (kind) => {
-      if (!this.mode) return;
-      if (kind === 'capture') this.sound.capture();
-      else this.sound.move();
-      navigator.vibrate?.(kind === 'capture' ? [18, 30, 24] : 10);
+      if (this.mode) this.playImpact(kind);
     };
     this.bind();
+    this.bindSettings();
+    this.applyStyle(savedStyle());
+    window.setInterval(() => this.tick(), 200);
     window.addEventListener('hashchange', () => this.openLink());
     if (!this.openLink()) this.showMenu();
   }
@@ -84,40 +132,42 @@ export class App {
 
   private bind(): void {
     // iPhones count the end of a touch, not its start, as permission for audio.
-    for (const type of ['pointerdown', 'pointerup']) {
+    for (const type of ['pointerup', 'touchend', 'click', 'keydown']) {
       addEventListener(type, () => this.sound.unlock(), { capture: true });
     }
+    addEventListener('click', ({ target }) => {
+      // A click on a label is followed by one on its input, so labels are left out.
+      if (target instanceof HTMLInputElement || (target instanceof Element && target.closest('button'))) this.sound.tap();
+    });
+    addEventListener('pagehide', () => this.save());
+    document.addEventListener('visibilitychange', () => {
+      this.runWatch();
+      if (document.hidden) this.save();
+      else this.sound.wake();
+    });
     addEventListener('resize', () => {
       if (this.mode) this.measure();
     });
     byId('go-ai').onclick = (): void => this.showPanel('menu-ai');
     byId('go-online').onclick = (): void => this.showPanel('menu-online');
-    byId('go-local').onclick = (): void => this.begin({ kind: 'local' });
+    byId('go-local').onclick = (): void => this.showPanel('menu-local');
     for (const back of document.querySelectorAll<HTMLElement>('[data-home]')) {
       back.onclick = (): void => this.showPanel('menu-home');
     }
     for (const input of document.querySelectorAll<HTMLInputElement>('input[name="level"]')) {
       input.onchange = (): void => this.drawMenuText();
     }
-    for (const input of document.querySelectorAll<HTMLInputElement>('input[name="lang"]')) {
-      input.onchange = (): void => this.changeLang(input.value as Lang);
-    }
-    byId('language').onclick = (): void => this.changeLang(lang() === 'en' ? 'pt' : 'en');
-    byId('start-ai').onclick = (): void =>
-      this.begin({ kind: 'ai', level: chosen('level') as Level, human: chosenColor('ai-color') });
-    byId('start-online').onclick = (): void => this.openRoom(Room.create(chosenColor('online-color')));
+    byId('start-ai').onclick = (): void => {
+      const mode: Mode = { kind: 'ai', level: chosen('level') as Level, human: chosenColor('ai-color') };
+      this.begin(mode, { rules: this.chosenRules() });
+    };
+    byId('start-online').onclick = (): void => this.openRoom(Room.create(chosenColor('online-color'), this.chosenRules()));
+    byId('start-local').onclick = (): void => this.begin({ kind: 'local' }, { rules: this.chosenRules() });
 
     byId('to-menu').innerHTML = icon('menu');
     byId('to-menu').onclick = (): void => this.showMenu();
-    const drawSound = (): void => {
-      byId('sound').innerHTML = icon(this.sound.enabled ? 'soundOn' : 'soundOff');
-      byId('sound').setAttribute('aria-pressed', String(this.sound.enabled));
-    };
-    byId('sound').onclick = (): void => {
-      this.sound.toggle();
-      drawSound();
-    };
-    drawSound();
+    byId('sound').onclick = (): void => this.setSound(!this.sound.enabled);
+    this.drawSound();
     this.drawTools();
     byId('undo').onclick = (): void => this.undo();
     byId('hint').onclick = (): void => void this.hint();
@@ -150,6 +200,120 @@ export class App {
     byId('result-again').onclick = (): void => this.again();
   }
 
+  /** Wires the settings, both in the menu and in the dialog. */
+  private bindSettings(): void {
+    const rules = this.readRules();
+    const limit = document.querySelector<HTMLInputElement>(`input[name="limit"][value="${rules.limit / MINUTE}"]`);
+    (limit ?? byId('rules').querySelector('input') as HTMLInputElement).checked = true;
+    byId<HTMLInputElement>('rule-tips').checked = rules.tips;
+    byId('rules').onchange = (): void => {
+      storage.set(RULES_KEY, JSON.stringify(this.chosenRules()));
+      this.drawMenuText();
+    };
+    for (const input of document.querySelectorAll<HTMLInputElement>('input[name="lang"], input[name="lang-set"]')) {
+      input.onchange = (): void => this.changeLang(input.value as Lang);
+    }
+    for (const input of document.querySelectorAll<HTMLInputElement>('input[name="style"], input[name="style-set"]')) {
+      input.onchange = (): void => this.applyStyle(input.value as Style);
+    }
+    const dialog = byId<HTMLDialogElement>('settings');
+    for (const button of document.querySelectorAll<HTMLElement>('[data-settings]')) {
+      button.innerHTML = icon('settings');
+      button.onclick = (): void => {
+        this.drawSettings();
+        dialog.showModal();
+      };
+    }
+    byId('settings-done').onclick = (): void => dialog.close();
+    byId<HTMLInputElement>('set-sound').onchange = (event): void => this.setSound((event.target as HTMLInputElement).checked);
+    byId('vibration-row').hidden = !('vibrate' in navigator);
+    byId<HTMLInputElement>('set-vibration').onchange = (event): void => {
+      this.vibration = (event.target as HTMLInputElement).checked;
+      storage.set(VIBRATION_KEY, this.vibration ? 'on' : 'off');
+      this.buzz([35, 60, 35]);
+    };
+    byId<HTMLInputElement>('set-tips').onchange = (event): void => this.setTips((event.target as HTMLInputElement).checked);
+    for (const id of ['version', 'settings-version']) byId(id).textContent = `Gambit v${VERSION}`;
+  }
+
+  /** Shows the current choices in the menu and in the settings dialog. */
+  private drawSettings(): void {
+    const { style } = this.sound;
+    for (const input of document.querySelectorAll<HTMLInputElement>('input[name^="lang"]')) input.checked = input.value === lang();
+    for (const input of document.querySelectorAll<HTMLInputElement>('input[name^="style"]')) input.checked = input.value === style;
+    byId<HTMLInputElement>('set-sound').checked = this.sound.enabled;
+    byId<HTMLInputElement>('set-vibration').checked = this.vibration;
+    byId('tips-row').hidden = !this.mode;
+    byId<HTMLInputElement>('set-tips').checked = this.rules.tips;
+    byId<HTMLInputElement>('set-tips').disabled = !this.isOwner;
+    byId('tips-note').textContent = this.isOwner ? t().fixed.tipsNote : t().fixed.tipsOwner;
+  }
+
+  private drawSound(): void {
+    byId('sound').innerHTML = icon(this.sound.enabled ? 'soundOn' : 'soundOff');
+    byId('sound').setAttribute('aria-pressed', String(this.sound.enabled));
+  }
+
+  private setSound(on: boolean): void {
+    this.sound.setEnabled(on);
+    this.drawSound();
+  }
+
+  /** Switches the look of the table, in the menu or during a game. */
+  private applyStyle(style: Style): void {
+    saveStyle(style);
+    this.sound.style = style;
+    document.documentElement.dataset.style = style;
+    const ground = getComputedStyle(document.documentElement).getPropertyValue('--ground').trim();
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', ground);
+    this.drawSettings();
+    if (!this.mode) {
+      this.stage.setStyle(style);
+      return;
+    }
+    // Moves still being animated finish in the old style first.
+    this.queue = this.queue.then(() => this.stage.setStyle(style));
+    this.clearSelection();
+  }
+
+  /** True for whoever created the game, who decides its rules. */
+  private get isOwner(): boolean {
+    return this.mode?.kind !== 'online' || this.mode.room.state.role === 'host';
+  }
+
+  private setTips(tips: boolean): void {
+    if (!this.mode || !this.isOwner) return;
+    if (this.mode.kind === 'online') this.mode.room.setTips(tips);
+    else this.soloRules = { ...this.soloRules, tips };
+    this.save();
+    if (this.selected) this.showSelection(this.selected);
+  }
+
+  private chosenRules(): Rules {
+    return { limit: Number(chosen('limit')) * MINUTE, tips: byId<HTMLInputElement>('rule-tips').checked };
+  }
+
+  /** The rules picked last time, as a starting point for the next game. */
+  private readRules(): Rules {
+    try {
+      return { ...DEFAULT_RULES, ...(JSON.parse(storage.get(RULES_KEY) ?? '{}') as Partial<Rules>) };
+    } catch {
+      return DEFAULT_RULES;
+    }
+  }
+
+  private playImpact(kind: Impact): void {
+    if (kind === 'spell' || kind === 'fire') this.sound.spell(kind === 'fire');
+    else this.sound[kind]();
+    if (kind === 'capture') this.buzz([18, 30, 24]);
+    else if (kind === 'move') this.buzz(10);
+  }
+
+  /** Vibrates, where the device can. iPhones offer no way for a page to do so. */
+  private buzz(pattern: number | number[]): void {
+    if (this.vibration) navigator.vibrate?.(pattern);
+  }
+
   private facing: Color = 'w';
 
   /** Switches language in place, during a game too. */
@@ -158,13 +322,13 @@ export class App {
     this.drawMenuText();
     this.drawTools();
     this.render();
+    this.drawSettings();
     if (this.selected) this.describeSelection(this.selected);
   }
 
   private drawTools(): void {
     const { tools } = t();
     const over = this.mode !== null && this.game.outcome().kind !== 'playing';
-    byId('language').textContent = lang() === 'en' ? 'PT' : 'EN';
     setTool('undo', 'undo', tools.undo);
     setTool('hint', 'hint', tools.hint);
     setTool('view', 'view', this.stage.currentView === 'top' ? tools.threeD : tools.top);
@@ -174,10 +338,9 @@ export class App {
 
   /** Fills the menu text that depends on choices or on saved games. */
   private drawMenuText(): void {
-    for (const input of document.querySelectorAll<HTMLInputElement>('input[name="lang"]')) {
-      input.checked = input.value === lang();
-    }
+    this.drawSettings();
     const text = t();
+    byId('limit-note').textContent = text.limitNote(Number(chosen('limit')));
     byId('level-note').textContent = text.levelNote[chosen('level') as Level];
     const saves = this.readSaves();
     const buttons = [saves.online, saves.ai, saves.local].filter((saved) => saved !== undefined).map((saved) => {
@@ -197,8 +360,9 @@ export class App {
     byId('resumes').replaceChildren(...buttons);
   }
 
-  private showPanel(id: 'menu-home' | 'menu-ai' | 'menu-online'): void {
-    for (const panel of ['menu-home', 'menu-ai', 'menu-online']) byId(panel).hidden = panel !== id;
+  private showPanel(id: Panel): void {
+    for (const panel of PANELS) byId(panel).hidden = panel !== id;
+    byId(id).querySelector('.row')?.before(byId('rules'));
   }
 
   /** Leaves the table. Unfinished games stay saved. */
@@ -234,11 +398,16 @@ export class App {
 
   /** Stops everything tied to the current game. */
   private leave(): void {
+    // Keeps the time spent on a turn that is left unfinished.
+    if (this.mode && this.mode.kind !== 'online') this.save();
     this.session++;
     this.ai.cancel();
     if (this.mode?.kind === 'online') this.mode.room.close();
     this.mode = null;
     this.hinting = this.aiDown = false;
+    this.watch.run(false);
+    this.stage.setTurn(null);
+    document.title = t().fixed.pageTitle;
     this.resetTable();
   }
 
@@ -248,16 +417,23 @@ export class App {
     this.selected = null;
     this.queue = Promise.resolve();
     this.queued = 0;
+    this.announced = '';
+    clearFlash();
     for (const dialog of document.querySelectorAll('dialog')) if (dialog.open) dialog.close();
   }
 
   // ----- Starting -----
 
-  private begin(mode: Mode, moves: readonly string[] = [], resigned: Color | null = null): void {
+  private begin(mode: Mode, start: Start = {}): void {
+    const { moves = [], resigned, expired, rules, times, elapsed } = start;
     this.leave();
     this.mode = mode;
     this.match.current = Match.from(moves);
     if (resigned) this.game.resign(resigned);
+    if (expired) this.game.expire(expired);
+    this.soloRules = { ...DEFAULT_RULES, ...rules };
+    this.soloTimes = fitTimes(times, moves.length);
+    this.watch.reset(elapsed);
     this.facing = mode.kind === 'ai' ? mode.human : mode.kind === 'online' ? (mode.room.color ?? 'w') : this.game.turn;
     byId('menu').hidden = true;
     byId('game').hidden = false;
@@ -286,7 +462,7 @@ export class App {
 
   private resume(saved: SavedGame): void {
     if (saved.mode.kind === 'online') this.openRoom(Room.join(saved.mode.secret));
-    else this.begin(saved.mode, saved.moves);
+    else this.begin(saved.mode, saved);
   }
 
   /** The same players again, with colours swapped against the computer. */
@@ -300,8 +476,9 @@ export class App {
         byId<HTMLDialogElement>('result').close();
         toast(t().rematchSent);
       }
-    } else if (this.mode.kind === 'ai') this.begin({ ...this.mode, human: other(this.mode.human) });
-    else this.begin({ kind: 'local' });
+    } else if (this.mode.kind === 'ai') {
+      this.begin({ ...this.mode, human: other(this.mode.human) }, { rules: this.soloRules });
+    } else this.begin({ kind: 'local' }, { rules: this.soloRules });
   }
 
   /** Stores the game for the menu, or clears its place once it is over. */
@@ -320,7 +497,15 @@ export class App {
     } else {
       const playing = this.game.outcome().kind === 'playing';
       // JSON leaves undefined out, which clears the place.
-      saves[kind] = playing ? { mode: this.mode, moves: this.game.moves } : undefined;
+      saves[kind] = playing
+        ? {
+            mode: this.mode,
+            moves: this.game.moves,
+            rules: this.soloRules,
+            times: this.soloTimes,
+            elapsed: Math.round(this.turnMs),
+          }
+        : undefined;
     }
     storage.set(SAVE_KEY, JSON.stringify(saves));
   }
@@ -356,8 +541,8 @@ export class App {
 
   private openRoom(room: Room): void {
     const { state } = room;
-    this.online = { game: state.game, over: false, role: state.role };
-    this.begin({ kind: 'online', room }, state.moves, state.resigned);
+    this.online = { game: state.game, over: false, role: state.role, tips: state.tips, limit: state.limit };
+    this.begin({ kind: 'online', room }, state);
     history.replaceState(null, '', `#join=${room.secret}`);
     room.onState = (next) => this.syncRoom(next);
     room.onPresence = () => {
@@ -406,6 +591,7 @@ export class App {
     const accepted = await askConfirm(visitorTitle, visitorText, visitorAccept, visitorDecline);
     if (this.mode?.kind !== 'online' || this.mode.room !== room) return;
     // The friend may have come back while the question was open.
+    if (accepted === null) return;
     if (accepted && !room.presence.peerOnline) room.seat(visitor);
     else this.declined.add(visitor);
   }
@@ -452,16 +638,22 @@ export class App {
     if (state.guest && invite.open) {
       invite.close();
       toast(t().friendJoined);
+      this.sound.join();
     }
     const roleChanged = state.role !== this.online.role;
     if (roleChanged) toast(state.role === 'watcher' ? t().watchingTitle : t().seated);
     const color = room.color ?? 'w';
     const history = this.game.moves;
-    const continues = state.game === this.online.game && history.every((move, i) => move === state.moves[i]);
+    const before = this.game.outcome();
+    // A move made in time may arrive after we took the game for lost on time. And a
+    // resignation that crossed the end of the time counts first, on both sides.
+    const revised = before.kind !== 'playing' && before.reason === 'time' && (!state.expired || state.resigned !== null);
+    const continues =
+      !revised && state.game === this.online.game && history.every((move, i) => move === state.moves[i]);
     if (!continues) {
       // A new game, or a first sync that does not extend what is on the board.
       const fresh = state.game !== this.online.game;
-      this.online = { game: state.game, over: false, role: state.role };
+      this.online = { ...this.online, game: state.game, over: false };
       this.session++;
       this.resetTable();
       this.match.current = Match.from(state.moves);
@@ -476,7 +668,14 @@ export class App {
     }
     for (const uci of state.moves.slice(this.game.moves.length)) this.enqueue(this.game.play(uci));
     if (state.resigned && this.game.outcome().kind === 'playing') this.game.resign(state.resigned);
+    if (state.expired && this.game.outcome().kind === 'playing') this.game.expire(state.expired);
     if (this.selected && !this.mover) this.clearSelection();
+    if (this.selected && state.tips !== this.online.tips) this.showSelection(this.selected);
+    if (this.online.limit && !state.limit && this.isOwner) toast(t().limitLifted);
+    this.online.tips = state.tips;
+    this.online.limit = state.limit;
+    // The settings may be open here while the host changes them.
+    this.drawSettings();
     if (state.peerRematch && !state.rematch && this.resultReady) this.showResult();
     this.save();
     this.afterMove();
@@ -497,7 +696,7 @@ export class App {
   private async tap(square: Square | null): Promise<void> {
     if (!this.mode || this.busy || this.choosing) return;
     const from = this.selected;
-    const target = from && square ? this.game.targets(from).find((t) => t.to === square) : undefined;
+    const target = from && square ? this.targetsOf(from).find((t) => t.to === square) : undefined;
     if (from && square && target) {
       let promotion: PieceSymbol | null = null;
       if (target.promotes) {
@@ -506,10 +705,18 @@ export class App {
         promotion = await askPromotion(this.game.turn);
         if (session !== this.session) return;
         this.choosing = false;
-        // The friend may have resigned while the choice was open.
+        // Time may have run out, or the friend may have resigned while the choice was open.
         if (!promotion || !this.mover) return;
       }
       this.commit(from + square + (promotion ?? ''));
+      return;
+    }
+    const guard = from && square ? this.game.guarded(from).find((g) => g.square === square) : undefined;
+    if (from && guard) {
+      const { title, detail } = t().guardedNote(guard.by.type, guard.by.square);
+      renderCaption(title, detail);
+      this.sound.refuse();
+      this.stage.refuse(from);
       return;
     }
     const piece = square ? this.game.pieceAt(square) : undefined;
@@ -526,16 +733,30 @@ export class App {
       return;
     }
     this.selected = square;
+    this.showSelection(square);
+    if (this.targetsOf(square).length) this.sound.select();
+    else {
+      this.stage.refuse(square);
+      this.sound.refuse();
+    }
+  }
+
+  /** Legal squares for a piece, without the warnings if the owner turned them off. */
+  private targetsOf(square: Square): Target[] {
     const targets = this.game.targets(square);
-    this.stage.select(square, targets);
-    if (!targets.length) this.stage.refuse(square);
-    this.sound.select();
+    return this.rules.tips ? targets : targets.map((target) => ({ ...target, risky: false }));
+  }
+
+  private showSelection(square: Square): void {
+    this.stage.select(square, this.targetsOf(square), this.game.guarded(square).map((g: Guarded) => g.square));
     this.describeSelection(square);
   }
 
   private describeSelection(square: Square): void {
     const { title, detail } = this.game.explain(square);
-    renderCaption(title, detail, this.game.targets(square));
+    const piece = this.game.pieceAt(square);
+    const looks = piece && this.sound.style === 'magic' ? ` · ${t().magicPiece[piece.type]}` : '';
+    renderCaption(title + looks, detail, this.targetsOf(square), this.game.guarded(square).length);
   }
 
   private get isWatching(): boolean {
@@ -550,8 +771,11 @@ export class App {
 
   /** Plays a move made on this device. */
   private commit(uci: string): void {
+    // The last moment to notice that the time is already up.
+    if (this.checkTime()) return;
     this.selected = null;
     this.cancelHint();
+    this.recordTime();
     const played = this.game.play(uci);
     this.enqueue(played);
     // The room calls back into syncRoom, which finds the move already played.
@@ -577,10 +801,11 @@ export class App {
 
   /** After the last animation: check light, sounds, turning the board. */
   private settle(): void {
+    this.runWatch();
     const outcome = this.game.outcome();
     const inCheck = outcome.kind === 'playing' && outcome.check;
     this.stage.markCheck(inCheck ? this.game.kingSquare(this.game.turn) : null);
-    if (inCheck) this.sound.check();
+    this.announce(inCheck);
     if (this.mode?.kind === 'local' && outcome.kind === 'playing' && this.facing !== this.game.turn) {
       this.facing = this.game.turn;
       this.stage.setView(this.facing);
@@ -588,12 +813,29 @@ export class App {
     }
   }
 
+  /** Tells the player that it is their turn, once per turn. */
+  private announce(inCheck: boolean): void {
+    if (this.isInviting) return;
+    const { mover } = this;
+    const turn = `${this.game.moves.length}${mover}`;
+    if (!this.mode || this.game.outcome().kind !== 'playing' || this.announced === turn) return;
+    this.announced = turn;
+    if (inCheck) this.sound.check();
+    if (!mover || this.mode.kind === 'local') return;
+    if (!inCheck) this.sound.turn();
+    this.buzz([35, 60, 35]);
+    if (!document.querySelector('dialog[open]')) flash(inCheck ? t().withCheck(t().yourTurn) : t().yourTurn);
+  }
+
   /** Decides what happens next: the end, the computer's turn, or yours. */
   private afterMove(): void {
+    this.runWatch();
     this.render();
     const outcome = this.game.outcome();
     if (outcome.kind !== 'playing') void this.end();
     else if (!this.busy) this.settle();
+    // Hidden pages do not animate, and this is when a sound helps most.
+    else if (document.hidden) this.announce(outcome.check);
     if (this.mode?.kind === 'ai' && outcome.kind === 'playing' && this.game.turn !== this.mode.human) {
       void this.computerMove(this.mode.level);
     }
@@ -611,7 +853,8 @@ export class App {
       this.render();
       return;
     }
-    if (session !== this.session || !result) return;
+    if (session !== this.session || !result || this.checkTime()) return;
+    this.recordTime();
     this.enqueue(this.game.play(result.move));
     this.save();
     this.afterMove();
@@ -628,7 +871,10 @@ export class App {
     do {
       const move = this.game.undo();
       if (move) undone.push(move);
+      this.soloTimes.pop();
     } while (human && this.game.turn !== human && this.game.moves.length);
+    this.watch.reset();
+    this.sound.undo();
     const { session } = this;
     this.busy = true;
     this.queue = (async (): Promise<void> => {
@@ -661,6 +907,7 @@ export class App {
     this.hinting = false;
     if (result === undefined && session === this.session) renderCaption(t().aiFailed, t().aiFailedNote);
     if (!result || session !== this.session || count !== this.game.moves.length || this.selected) return;
+    this.sound.hint();
     this.stage.showHint(result.move.slice(0, 2) as Square, result.move.slice(2, 4) as Square);
     renderCaption(t().hintTitle, this.game.describe(result.move));
   }
@@ -691,6 +938,9 @@ export class App {
     if (this.online.over && this.mode?.kind === 'online') return;
     this.online.over = true;
     const { session } = this;
+    // Questions about a game that is over have no use.
+    for (const id of ['promotion', 'confirm', 'settings']) byId<HTMLDialogElement>(id).close();
+    clearFlash();
     await this.queue;
     if (session !== this.session || !this.mode) return;
     const outcome = this.game.outcome();
@@ -699,9 +949,9 @@ export class App {
       const loser = other(outcome.winner);
       const won = this.me === null || this.me === outcome.winner;
       this.stage.markCheck(this.game.kingSquare(loser));
-      this.sound.end(won);
+      this.sound.end(won ? 'won' : 'lost');
       await this.stage.finish(this.game.kingSquare(loser), won);
-    } else this.sound.end(false);
+    } else this.sound.end('draw');
     await pause(900);
     if (session !== this.session) return;
     this.resultReady = true;
@@ -726,8 +976,9 @@ export class App {
       const { me } = this;
       const loser = other(outcome.winner);
       title = me === null ? words.sideWins(outcome.winner) : me === outcome.winner ? words.youWin : words.youLose;
-      text = outcome.reason === 'checkmate' ? words.mateText(loser) : words.resignedText(loser);
+      text = { checkmate: words.mateText, resignation: words.resignedText, time: words.timeText }[outcome.reason](loser);
     }
+    text += ` ${words.gameLength(formatClock(this.totalMs))}`;
     const asked = this.mode.kind === 'online' && this.mode.room.state.peerRematch;
     byId('result-title').textContent = title;
     byId('result-text').textContent = asked ? words.rematchWanted : text;
@@ -735,6 +986,96 @@ export class App {
     byId('result-again').hidden = this.isWatching;
     const dialog = byId<HTMLDialogElement>('result');
     if (!dialog.open) dialog.showModal();
+  }
+
+  // ----- Clocks -----
+
+  private get rules(): Rules {
+    return this.mode?.kind === 'online' ? this.mode.room.state : this.soloRules;
+  }
+
+  private get times(): readonly number[] {
+    return this.mode?.kind === 'online' ? this.mode.room.state.times : this.soloTimes;
+  }
+
+  /** Time spent on the turn in progress, or on the one the game ended in. */
+  private get turnMs(): number {
+    const outcome = this.game.outcome();
+    // A mate or a draw comes with a move, so no turn is left running.
+    const midTurn = outcome.kind === 'playing' || outcome.reason === 'resignation' || outcome.reason === 'time';
+    if (!midTurn || !this.game.moves.length) return 0;
+    return this.mode?.kind === 'online' ? turnMs(this.mode.room.state) : this.watch.ms;
+  }
+
+  private get totalMs(): number {
+    return spent(this.times, 'w') + spent(this.times, 'b') + this.turnMs;
+  }
+
+  /** Time a side has used so far, including the turn in progress. */
+  private used(color: Color): number {
+    return spent(this.times, color) + (this.game.turn === color ? this.turnMs : 0);
+  }
+
+  /** Clocks on one device start with the first move, and rest while pieces move or the page is hidden. */
+  private runWatch(): void {
+    if (this.mode?.kind === 'online') return;
+    const playing = this.mode !== null && this.game.outcome().kind === 'playing';
+    this.watch.run(playing && this.game.moves.length > 0 && !this.busy && !document.hidden);
+  }
+
+  /** Books the turn that is about to end. The room does this itself online. */
+  private recordTime(): void {
+    if (this.mode?.kind === 'online') return;
+    this.soloTimes.push(Math.round(this.turnMs));
+    this.watch.reset();
+  }
+
+  private tick(): void {
+    if (!this.mode) return;
+    this.checkTime();
+    this.drawClocks();
+  }
+
+  /** Ends the game if the side to move has used up its time. Returns true if it did. */
+  private checkTime(): boolean {
+    const { limit } = this.rules;
+    if (!this.mode || !limit || this.game.outcome().kind !== 'playing') return false;
+    const { turn } = this.game;
+    const over = this.used(turn) - limit;
+    if (this.mode.kind === 'online') {
+      const { room } = this.mode;
+      if (!room.color || !room.state.synced || room.state.closed) return false;
+      const theirs = turn !== room.color;
+      if (over < (theirs ? CLAIM_AFTER_MS : 0) || (theirs && !room.upToDate)) return false;
+      room.expire(turn);
+      return true;
+    }
+    if (over < 0) return false;
+    this.ai.cancel();
+    this.game.expire(turn);
+    if (this.selected) this.clearSelection();
+    this.save();
+    this.afterMove();
+    return true;
+  }
+
+  private drawClocks(): void {
+    const { limit } = this.rules;
+    const playing = this.game.outcome().kind === 'playing';
+    for (const color of ['w', 'b'] as const) {
+      const used = this.used(color);
+      const left = limit - used;
+      const low = limit > 0 && left < LOW_MS;
+      renderClock(color === this.facing ? 'player-bottom' : 'player-top', limit ? formatLeft(left) : formatClock(used), low);
+      if (limit && playing && color === this.mover && left < LAST_SECONDS_MS) this.countDown(Math.ceil(left / 1000));
+    }
+    byId('total').textContent = formatClock(this.totalMs);
+  }
+
+  /** Ticks once for each of the last seconds. */
+  private countDown(second: number): void {
+    if (second !== this.lastTick) this.sound.tick();
+    this.lastTick = second;
   }
 
   // ----- Interface -----
@@ -754,8 +1095,14 @@ export class App {
         taken: taken[color],
         lead: worth(color) - worth(other(color)),
         active: playing && this.game.turn === color,
+        yours: this.mover === color && !this.isInviting,
       });
     }
+    this.drawClocks();
+    this.stage.setTurn(playing ? this.game.turn : null);
+    const yours = this.mover !== null && this.mode.kind !== 'local' && !this.isInviting;
+    byId('says').classList.toggle('yours', yours);
+    document.title = yours ? `● ${t().yourTurn}` : t().fixed.pageTitle;
     byId<HTMLButtonElement>('undo').disabled = !this.game.moves.length;
     byId<HTMLButtonElement>('hint').disabled = !this.mover;
     const { mode } = this;
@@ -800,7 +1147,7 @@ export class App {
     const text = t();
     const outcome = this.game.outcome();
     if (outcome.kind === 'won') {
-      const reason = outcome.reason === 'checkmate' ? text.byMate : text.byResignation;
+      const reason = { checkmate: text.byMate, resignation: text.byResignation, time: text.byTime }[outcome.reason];
       return renderCaption(text.sideWins(outcome.winner), reason);
     }
     if (outcome.kind === 'draw') return renderCaption(text.drawTitle, text.draw[outcome.reason]);
@@ -815,7 +1162,8 @@ export class App {
     const whose = actor === 'you' ? text.yourTurn : text.toMove(actor, turn);
     const title = this.isWatching ? text.watching(whose) : whose;
     if (outcome.check) return renderCaption(text.withCheck(title), text.checkNote);
-    const opening = this.mover ? text.tapToSee : text.whiteStarts;
+    const { limit } = this.rules;
+    const opening = [this.mover ? text.tapToSee : text.whiteStarts, limit ? text.limitNote(limit / MINUTE) : ''].join(' ').trim();
     renderCaption(title, last ? this.recount(last) : opening);
   }
 

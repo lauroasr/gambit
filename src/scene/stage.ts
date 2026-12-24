@@ -20,13 +20,17 @@ import {
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { Color, PieceSymbol, Square } from 'chess.js';
 import type { Played, Target } from '../game/match';
+import { Ambience } from './ambience';
 import { Animator, easeBounce, easeIn, easeInOut, easeOut } from './animator';
 import { createBoard, squarePosition } from './board';
 import { Effects } from './effects';
 import { Markers } from './markers';
-import { CHIP_COLOR, PIECE_HEIGHT, PieceModel, ghostOf, useSimpleMaterials } from './pieces';
+import { CHIP_COLOR, PIECE_HEIGHT, PieceModel, SPELL_COLOR, ghostOf, useSimpleMaterials } from './pieces';
+import type { Style } from './style';
 
 export type View = 'player' | 'top';
+/** Moments worth a sound. */
+export type Impact = 'move' | 'capture' | 'castle' | 'promote' | 'spell' | 'fire';
 
 export interface Placement {
   type: PieceSymbol;
@@ -42,6 +46,11 @@ export interface Insets {
 }
 
 const LIFT = 0.28;
+/** Main light, light from behind, and drifting motes. */
+const LIGHTS: Record<Style, { key: number; rim: number; rimPower: number; dust: number; dustSize: number }> = {
+  classic: { key: 0xffe0b0, rim: 0x8fd8c4, rimPower: 1.1, dust: 0xffd9a0, dustSize: 0.07 },
+  magic: { key: 0xffe6cf, rim: 0xa78bff, rimPower: 2.6, dust: 0xb9a0ff, dustSize: 0.12 },
+};
 export const reducedMotion = (): boolean => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 /** Studio softboxes baked into a reflection map, so stone and brass have something to reflect. */
@@ -71,8 +80,8 @@ function studio(renderer: WebGLRenderer): Texture {
 export class Stage {
   /** Called with the tapped square, or null for a tap off the board. */
   onTap: (square: Square | null) => void = () => undefined;
-  /** Called at the moment a piece touches down. */
-  onImpact: (kind: 'move' | 'capture') => void = () => undefined;
+  /** Called when a piece touches down, breaks, or casts a spell. */
+  onImpact: (kind: Impact) => void = () => undefined;
 
   private readonly renderer: WebGLRenderer;
   private readonly scene = new Scene();
@@ -102,10 +111,20 @@ export class Stage {
   private epoch = 0;
   private slowness = 16;
   private wasActive = false;
+  /** Until when slow frames say nothing about the device, because a style is being built. */
+  private building = 0;
   private readonly key = new DirectionalLight(0xffffff, 2.6);
+  private readonly rim = new DirectionalLight(0xffffff, 1.1);
+  private style: Style;
+  /** Boards take a moment to paint, so each is made once, when first needed. */
+  private readonly boards: Partial<Record<Style, Group>> = {};
+  private ambience: Ambience | null = null;
+  /** The piece in motion, whose wings are not idle. */
+  private mover: PieceModel | null = null;
 
-  constructor(canvas: HTMLCanvasElement) {
+  constructor(canvas: HTMLCanvasElement, style: Style) {
     this.canvas = canvas;
+    this.style = style;
     this.renderer = new WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'high-performance' });
     this.renderer.toneMapping = ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
@@ -117,7 +136,6 @@ export class Stage {
     this.scene.environmentIntensity = 0.62;
 
     const key = this.key;
-    key.color.set(0xffe0b0);
     key.position.set(-6, 11, 4.5);
     key.castShadow = true;
     key.shadow.mapSize.set(2048, 2048);
@@ -125,13 +143,13 @@ export class Stage {
     key.shadow.normalBias = 0.025;
     key.shadow.bias = -0.0004;
     Object.assign(key.shadow.camera, { left: -7, right: 7, top: 7, bottom: -7, near: 2, far: 26 });
-    const rim = new DirectionalLight(0x8fd8c4, 1.1);
-    rim.position.set(7, 5, -8);
-    this.scene.add(key, rim, new HemisphereLight(0xfff0d8, 0x1c3a30, 0.55), createBoard());
+    this.rim.position.set(7, 5, -8);
+    this.scene.add(key, this.rim, new HemisphereLight(0xfff0d8, 0x1c3a30, 0.55));
 
     this.markers = new Markers(this.scene, this.animator);
     this.effects = new Effects(this.scene);
     this.effects.setDust(!reducedMotion());
+    this.dress(style);
 
     this.controls = new OrbitControls(this.camera, canvas);
     this.controls.enablePan = false;
@@ -147,11 +165,49 @@ export class Stage {
     requestAnimationFrame(this.frame);
   }
 
+  // ----- Style -----
+
+  /** Changes the look of everything on the table, wherever the pieces stand. */
+  setStyle(style: Style): void {
+    if (style === this.style) return;
+    this.dress(style);
+    // Finishes running moves first, so every piece is on its square.
+    this.animator.finish();
+    const placements = [...this.pieces].map(([square, { kind, color }]) => ({ type: kind, color, square }));
+    this.setPosition(placements, true);
+  }
+
+  /** Swaps board, lights and surroundings. */
+  private dress(style: Style): void {
+    this.style = style;
+    this.building = performance.now() + 2000;
+    const { key, rim, rimPower, dust, dustSize } = LIGHTS[style];
+    this.key.color.set(key);
+    this.rim.color.set(rim);
+    this.rim.intensity = rimPower;
+    this.effects.setDustColor(dust, dustSize);
+    this.markers.setStyle(style);
+    if (!this.boards[style]) {
+      const board = createBoard(style);
+      this.boards[style] = board;
+      this.scene.add(board);
+      if (!this.key.castShadow) this.flatten();
+    }
+    for (const [name, board] of Object.entries(this.boards)) board.visible = name === style;
+    if (style === 'magic' && !this.ambience) {
+      this.ambience = new Ambience();
+      this.scene.add(this.ambience);
+    }
+    if (this.ambience) this.ambience.visible = style === 'magic';
+    this.wake();
+  }
+
   // ----- Pieces -----
 
   /** Replaces all pieces. With `drop`, they fall into place file by file. */
   setPosition(placements: readonly Placement[], drop = false): void {
     this.epoch++;
+    this.mover = null;
     this.animator.finish();
     this.deselect();
     this.markers.clearHint();
@@ -179,7 +235,7 @@ export class Stage {
   }
 
   private place(type: PieceSymbol, color: Color, square: Square): PieceModel {
-    const piece = new PieceModel(type, color);
+    const piece = new PieceModel(type, color, this.style);
     piece.position.copy(squarePosition(square));
     this.scene.add(piece);
     this.pieces.set(square, piece);
@@ -213,18 +269,30 @@ export class Stage {
     const lean = new Vector3(heading.z, 0, -heading.x);
     const rook = move.rook;
     const { epoch } = this;
+    const magic = this.style === 'magic';
+    this.mover = piece;
+    if (magic && piece.winged) await this.face(piece, heading);
+    if (magic && victim && epoch === this.epoch) await this.cast(piece, victim, heading);
+    if (epoch !== this.epoch) {
+      if (victim) this.discard(victim);
+      return;
+    }
+    const angle = piece.rotation.y;
     const travel = this.animator.run(
       duration,
       (t) => {
         piece.position.lerpVectors(start, end, t);
         piece.position.y = start.y * (1 - t) + Math.sin(Math.PI * t) * jump;
         const tilt = Math.sin(Math.PI * 2 * t) * 0.16;
-        piece.rotation.set(lean.x * tilt, piece.restAngle, lean.z * tilt);
+        piece.rotation.set(lean.x * tilt, angle, lean.z * tilt);
+        if (!magic) return;
+        if (piece.winged) piece.flap(0.35 + Math.sin(t * Math.PI * 7) * 0.75);
+        if (!reducedMotion()) this.effects.trail(piece.position.clone().setY(piece.position.y + 0.15), SPELL_COLOR[piece.color]);
       },
       victim ? (t) => easeIn(t) * 0.45 + easeInOut(t) * 0.55 : easeInOut,
     );
     if (rook) void this.slideRook(rook.from, rook.to, duration * 0.55);
-    if (victim && move.captured) {
+    if (victim && move.captured && !magic) {
       const at = squarePosition(move.captured.square);
       void this.animator.run(0.001, () => undefined, easeOut, duration * 0.82).then(() => {
         this.discard(victim);
@@ -236,9 +304,63 @@ export class Stage {
     }
     await travel;
     if (epoch !== this.epoch) return;
+    if (!victim || magic) this.onImpact('move');
+    if (piece.winged) {
+      piece.flap(0);
+      await this.face(piece, null);
+      if (epoch !== this.epoch) return;
+    }
     piece.rotation.set(0, piece.restAngle, 0);
-    if (!victim) this.onImpact('move');
+    this.mover = null;
     if (move.promotion) await this.promote(move.to, move.promotion);
+  }
+
+  /** Turns a dragon towards where it flies, or back to its resting pose. */
+  private face(piece: PieceModel, heading: Vector3 | null): Promise<void> {
+    const start = piece.rotation.y;
+    const goal = heading ? Math.atan2(-heading.z, heading.x) : piece.restAngle;
+    const turn = Math.atan2(Math.sin(goal - start), Math.cos(goal - start));
+    return this.animator.run(0.22, (t) => {
+      piece.rotation.y = start + turn * t;
+      if (heading) piece.flap(t * 0.8);
+    });
+  }
+
+  /**
+   * Strikes the victim from a distance: dragons breathe fire, everyone else
+   * throws a bolt of light. The victim then dissolves while the winner sets off.
+   */
+  private async cast(piece: PieceModel, victim: PieceModel, heading: Vector3): Promise<void> {
+    const { epoch } = this;
+    const calm = reducedMotion();
+    const color = SPELL_COLOR[piece.color];
+    const base = piece.position.clone();
+    const from = base.clone().setY(PIECE_HEIGHT[piece.kind] * 0.82).addScaledVector(heading, piece.winged ? 0.34 : 0.2);
+    const to = victim.position.clone().setY(PIECE_HEIGHT[victim.kind] * 0.55);
+    this.onImpact(piece.winged ? 'fire' : 'spell');
+    await this.animator.run(piece.winged ? 0.6 : 0.34, (t) => {
+      // Leans back, then into the strike.
+      piece.position.copy(base).addScaledVector(heading, Math.sin(t * Math.PI * 2) * -0.07);
+      victim.setGlow(piece.winged ? 0xff5a1c : color, t * t * 1.3);
+      if (calm) return;
+      if (piece.winged) this.effects.fire(from, to);
+      else this.effects.trail(from.clone().lerp(to, t).setY(from.y + (to.y - from.y) * t + Math.sin(t * Math.PI) * 0.35), color, 7);
+    });
+    if (epoch !== this.epoch) return;
+    piece.position.copy(base);
+    this.onImpact('capture');
+    if (!calm) this.effects.burst(victim.position, PIECE_HEIGHT[victim.kind], color);
+    void this.animator
+      .run(
+        0.32,
+        (t) => {
+          victim.scale.setScalar(Math.max(0.01, 1 - t));
+          victim.position.y = t * 0.5;
+          victim.rotation.y = victim.restAngle + t * 5;
+        },
+        easeIn,
+      )
+      .then(() => this.discard(victim));
   }
 
   private async slideRook(from: Square, to: Square, delay: number): Promise<void> {
@@ -258,7 +380,7 @@ export class Stage {
       easeInOut,
       delay,
     );
-    if (epoch === this.epoch) this.onImpact('move');
+    if (epoch === this.epoch) this.onImpact('castle');
   }
 
   /** Spins the pawn away and the new piece in. */
@@ -274,6 +396,8 @@ export class Stage {
     this.discard(pawn);
     const piece = this.place(type, pawn.color, square);
     piece.scale.setScalar(0.01);
+    this.onImpact('promote');
+    if (this.style === 'magic' && !reducedMotion()) this.effects.burst(piece.position, 1, SPELL_COLOR[piece.color]);
     await this.animator.run(
       0.5,
       (t) => {
@@ -325,14 +449,14 @@ export class Stage {
 
   // ----- Highlights -----
 
-  /** Lifts a piece and marks where it can go. */
-  select(square: Square, targets: readonly Target[]): void {
+  /** Lifts a piece and marks where it can go. `guarded` squares get a cross. */
+  select(square: Square, targets: readonly Target[], guarded: readonly Square[] = []): void {
     this.deselect();
     const piece = this.pieces.get(square);
     if (!piece) return;
     this.selected = { square, targets };
     this.markers.clearHint();
-    this.markers.showTargets(square, targets);
+    this.markers.showTargets(square, targets, guarded);
     for (const target of targets) if (target.kind === 'capture') this.pieces.get(target.to)?.setGlow(0xff3a1c, 0.28);
     void this.animator.run(
       0.18,
@@ -378,6 +502,12 @@ export class Stage {
 
   markLast(move: { from: Square; to: Square } | null): void {
     this.markers.setLast(move);
+    this.wake();
+  }
+
+  /** Lights the edge of the board on the side that has to move. */
+  setTurn(color: Color | null): void {
+    this.markers.setTurn(color);
     this.wake();
   }
 
@@ -594,7 +724,7 @@ export class Stage {
     this.clearGhost();
     const piece = this.pieces.get(this.selected.square);
     if (!piece || occupied) return;
-    const group = ghostOf(piece.kind, piece.restAngle);
+    const group = ghostOf(piece.kind, piece.restAngle, this.style);
     group.position.copy(squarePosition(square));
     this.scene.add(group);
     this.ghost = { square, group };
@@ -687,12 +817,25 @@ export class Stage {
   private simplify(): void {
     this.key.castShadow = false;
     useSimpleMaterials();
+    this.flatten();
+  }
+
+  /** Removes the lacquer from everything already in the scene. */
+  private flatten(): void {
     this.scene.traverse((object) => {
       if (object instanceof Mesh && object.material instanceof MeshPhysicalMaterial) {
         object.material.clearcoat = 0;
         object.material.needsUpdate = true;
       }
     });
+  }
+
+  /** Moves the candles and flyers, and lets resting dragons breathe. */
+  private enliven(): void {
+    this.ambience?.step(this.time);
+    for (const [square, piece] of this.pieces) {
+      if (piece.winged && piece !== this.mover) piece.flap(0.07 + 0.07 * Math.sin(this.time * 1.7 + square.charCodeAt(0)));
+    }
   }
 
   private readonly frame = (now: number): void => {
@@ -702,7 +845,7 @@ export class Stage {
     // Idle frames only move dust and glows, so a phone can rest at half rate or stop.
     if (!active && (!this.effects.drifting || now - this.lastFrame < 32)) return;
     if (this.animator.busy || this.effects.busy || this.stale || now < this.dirtyUntil) this.renderer.shadowMap.needsUpdate = true;
-    if (active && this.wasActive) this.adapt(now - this.lastFrame);
+    if (active && this.wasActive && now > this.building) this.adapt(now - this.lastFrame);
     this.wasActive = active;
     this.stale = false;
     const dt = Math.min(0.1, (now - this.lastFrame) / 1000);
@@ -711,6 +854,7 @@ export class Stage {
     this.animator.step(reducedMotion() ? dt * 3 : dt);
     this.effects.step(dt);
     this.markers.step(this.time);
+    if (this.style === 'magic' && !reducedMotion()) this.enliven();
     if (this.showcase) {
       if (!reducedMotion()) this.orbit();
     } else if (this.controls.enabled) this.controls.update();

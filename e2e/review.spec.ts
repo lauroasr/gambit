@@ -12,7 +12,7 @@ const local = (moves: string): object => ({ mode: { kind: 'local' }, moves: move
 test('keeps each unfinished game when another kind starts', async ({ page }) => {
   await withSaves(page, { mode: { kind: 'ai', level: 'hard', human: 'w' }, moves: ['e2e4', 'e7e5'] });
   await expect(page.locator('#resumes button')).toHaveCount(1);
-  await page.locator('#go-local').click();
+  await new Table(page).startLocal();
   await page.locator('#to-menu').click();
   await expect(page.locator('#resumes button')).toHaveCount(2);
   await page.locator('#go-online').click();
@@ -34,7 +34,7 @@ test('a damaged save does not take the others with it', async ({ page }) => {
 test('puts a piece down when another is picked up', async ({ page }) => {
   const table = new Table(page);
   await page.goto('./');
-  await page.locator('#go-local').click();
+  await table.startLocal();
   for (const square of ['g1', 'e2', 'd2']) {
     await table.tap(square, 0.4);
     await expect.poll(() => table.floating()).toEqual([square]);
@@ -65,7 +65,7 @@ test('leaves no stray piece when a promotion is interrupted', async ({ page }) =
         watch();
       }),
   );
-  await page.locator('#go-local').click();
+  await table.startLocal();
   await table.ready();
   await page.waitForTimeout(800);
   expect(await table.models()).toBe(32);
@@ -112,7 +112,7 @@ test('opens with site storage blocked', async ({ page }) => {
   });
   const table = new Table(page);
   await page.goto('./');
-  await page.locator('#go-local').click();
+  await table.startLocal();
   await table.play('e2', 'e4');
   expect(table.errors).toEqual([]);
 });
@@ -120,10 +120,12 @@ test('opens with site storage blocked', async ({ page }) => {
 test('changes language during a game', async ({ page }) => {
   const table = new Table(page);
   await page.goto('./');
-  await page.locator('#go-local').click();
+  await table.startLocal();
   await table.tap('b1', 0.4);
   await expect(page.locator('#caption')).toContainText('Knight');
-  await page.locator('#language').click();
+  await page.locator('#settings-open').click();
+  await page.locator('#settings label', { hasText: 'Português' }).click();
+  await page.locator('#settings-done').click();
   await expect(page.locator('#caption')).toContainText('Cavalo');
   await expect(page.locator('#resign')).toContainText('Desistir');
 });
@@ -132,7 +134,7 @@ test('centres the board in a large, squarish window', async ({ page }) => {
   await page.setViewportSize({ width: 1200, height: 1100 });
   const table = new Table(page);
   await page.goto('./');
-  await page.locator('#go-local').click();
+  await table.startLocal();
   await page.waitForTimeout(500);
   const [a, h] = await page.evaluate(() => {
     const { stage } = (window as unknown as { gambit: { stage: { squareOnScreen: (s: string) => { x: number } } } }).gambit;
