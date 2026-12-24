@@ -50,7 +50,9 @@ export function renderPlayer(id: 'player-top' | 'player-bottom', strip: PlayerSt
   who.append(name, line);
   // The clock is kept, because it ticks on its own between renders.
   const clock = root.querySelector('time') ?? document.createElement('time');
-  root.replaceChildren(swatch, who, clock);
+  const turn = root.querySelector('.turn') ?? document.createElement('span');
+  turn.className = 'turn';
+  root.replaceChildren(swatch, who, turn, clock);
 }
 
 /** Updates a player's clock. `low` warns that the time is almost up. */
@@ -58,6 +60,15 @@ export function renderClock(id: 'player-top' | 'player-bottom', text: string, lo
   const clock = byId(id).querySelector('time');
   if (!clock) return;
   if (clock.textContent !== text) clock.textContent = text;
+  clock.classList.toggle('low', low);
+}
+
+/** Updates the countdown of a single turn. Null hides it. */
+export function renderTurnClock(id: 'player-top' | 'player-bottom', text: string | null, low: boolean): void {
+  const clock = byId(id).querySelector<HTMLElement>('.turn');
+  if (!clock) return;
+  clock.hidden = text === null;
+  if (text !== null && clock.textContent !== text) clock.textContent = text;
   clock.classList.toggle('low', low);
 }
 

@@ -1,11 +1,11 @@
 import QRCode from 'qrcode';
 import { AiClient } from './ai/client';
 import type { Level, SearchResult } from './ai/search';
-import { DEFAULT_RULES, type Rules, Stopwatch, fitTimes, formatClock, formatLeft, spent } from './game/clock';
+import { DEFAULT_RULES, type Rules, Stopwatch, fitTimes, formatClock, formatLeft, overtime, spent } from './game/clock';
 import { type Color, type Guarded, Match, type PieceSymbol, type Played, type Square, isPlayable, other } from './game/match';
 import { IMMORTAL_GAME } from './game/showcase';
 import { type Actor, type Lang, applyLang, lang, t } from './i18n';
-import { type Role, type RoomState, turnMs } from './net/protocol';
+import { type Role, type RoomState, roomStyle, turnMs } from './net/protocol';
 import { CLAIM_AFTER_MS, Room } from './net/room';
 import { isSecret } from './net/secret';
 import { type Impact, Stage, reducedMotion } from './scene/stage';
@@ -20,6 +20,7 @@ import {
   renderCaption,
   renderClock,
   renderPlayer,
+  renderTurnClock,
   setTool,
   toast,
 } from './ui/hud';
@@ -56,9 +57,13 @@ type SavedGames = Partial<Record<Mode['kind'], SavedGame>>;
 const SAVE_KEY = 'gambit.save';
 const RULES_KEY = 'gambit.rules';
 const VIBRATION_KEY = 'gambit.vibration';
+const SECOND = 1000;
 const MINUTE = 60_000;
 const LOW_MS = 30_000;
 const LAST_SECONDS_MS = 10_000;
+/** The same two warnings for the time of a single turn, which is often short. */
+const TURN_LOW_MS = 10_000;
+const TURN_LAST_SECONDS_MS = 5000;
 type Panel = 'menu-home' | 'menu-ai' | 'menu-online' | 'menu-local';
 const PANELS: readonly Panel[] = ['menu-home', 'menu-ai', 'menu-online', 'menu-local'];
 /** When the panels sit beside the board. The same query as in style.css. */
@@ -87,12 +92,13 @@ export class App {
   private busy = false;
   private choosing = false;
   private hinting = false;
-  private online: { game: number; over: boolean; role: Role; tips: boolean; limit: number } = {
+  private online: { game: number; over: boolean; role: Role; tips: boolean; limit: number; turnLimit: number } = {
     game: 0,
     over: false,
     role: 'host',
     tips: true,
     limit: 0,
+    turnLimit: 0,
   };
   /** Visitors the host chose not to seat, so they are asked about once. */
   private readonly declined = new Set<string>();
@@ -118,7 +124,7 @@ export class App {
     };
     this.bind();
     this.bindSettings();
-    this.applyStyle(savedStyle());
+    this.dress(savedStyle());
     window.setInterval(() => this.tick(), 200);
     window.addEventListener('hashchange', () => this.openLink());
     if (!this.openLink()) this.showMenu();
@@ -161,7 +167,7 @@ export class App {
       const mode: Mode = { kind: 'ai', level: chosen('level') as Level, human: chosenColor('ai-color') };
       this.begin(mode, { rules: this.chosenRules() });
     };
-    byId('start-online').onclick = (): void => this.openRoom(Room.create(chosenColor('online-color'), this.chosenRules()));
+    byId('start-online').onclick = (): void => this.openRoom(Room.create(chosenColor('online-color'), this.chosenRules(), savedStyle()));
     byId('start-local').onclick = (): void => this.begin({ kind: 'local' }, { rules: this.chosenRules() });
 
     byId('to-menu').innerHTML = icon('menu');
@@ -203,8 +209,10 @@ export class App {
   /** Wires the settings, both in the menu and in the dialog. */
   private bindSettings(): void {
     const rules = this.readRules();
-    const limit = document.querySelector<HTMLInputElement>(`input[name="limit"][value="${rules.limit / MINUTE}"]`);
-    (limit ?? byId('rules').querySelector('input') as HTMLInputElement).checked = true;
+    for (const [name, value] of [['limit', rules.limit / MINUTE], ['turn-limit', rules.turnLimit / SECOND]] as const) {
+      const input = document.querySelector<HTMLInputElement>(`input[name="${name}"][value="${value}"]`);
+      (input ?? (document.querySelector(`input[name="${name}"]`) as HTMLInputElement)).checked = true;
+    }
     byId<HTMLInputElement>('rule-tips').checked = rules.tips;
     byId('rules').onchange = (): void => {
       storage.set(RULES_KEY, JSON.stringify(this.chosenRules()));
@@ -214,7 +222,7 @@ export class App {
       input.onchange = (): void => this.changeLang(input.value as Lang);
     }
     for (const input of document.querySelectorAll<HTMLInputElement>('input[name="style"], input[name="style-set"]')) {
-      input.onchange = (): void => this.applyStyle(input.value as Style);
+      input.onchange = (): void => this.chooseStyle(input.value as Style);
     }
     const dialog = byId<HTMLDialogElement>('settings');
     for (const button of document.querySelectorAll<HTMLElement>('[data-settings]')) {
@@ -259,9 +267,28 @@ export class App {
     this.drawSound();
   }
 
-  /** Switches the look of the table, in the menu or during a game. */
-  private applyStyle(style: Style): void {
+  /** Changes the look because the player asked for it, and remembers it. */
+  private chooseStyle(style: Style): void {
     saveStyle(style);
+    // The room answers through syncRoom, but only if this changes anything.
+    if (this.mode?.kind === 'online') this.mode.room.setStyle(style);
+    else {
+      // The choice also counts for an online game that is waiting to be continued.
+      const waiting = this.readSaves().online?.mode;
+      if (waiting?.kind === 'online') Room.rememberStyle(waiting.secret, style);
+    }
+    this.refreshStyle();
+  }
+
+  /** Puts on the look that belongs to the menu or to the current game. */
+  private refreshStyle(): void {
+    const saved = savedStyle();
+    const style = this.mode?.kind === 'online' ? roomStyle(this.mode.room.state, saved) : saved;
+    if (style !== this.sound.style) this.dress(style);
+  }
+
+  /** Switches the look of the table, in the menu or during a game. */
+  private dress(style: Style): void {
     this.sound.style = style;
     document.documentElement.dataset.style = style;
     const ground = getComputedStyle(document.documentElement).getPropertyValue('--ground').trim();
@@ -272,7 +299,8 @@ export class App {
       return;
     }
     // Moves still being animated finish in the old style first.
-    this.queue = this.queue.then(() => this.stage.setStyle(style));
+    // By then the look may have changed again, so it is read afresh.
+    this.queue = this.queue.then(() => this.stage.setStyle(this.sound.style));
     this.clearSelection();
   }
 
@@ -290,7 +318,8 @@ export class App {
   }
 
   private chosenRules(): Rules {
-    return { limit: Number(chosen('limit')) * MINUTE, tips: byId<HTMLInputElement>('rule-tips').checked };
+    const turnLimit = Number(chosen('turn-limit')) * SECOND;
+    return { limit: Number(chosen('limit')) * MINUTE, turnLimit, tips: byId<HTMLInputElement>('rule-tips').checked };
   }
 
   /** The rules picked last time, as a starting point for the next game. */
@@ -341,6 +370,7 @@ export class App {
     this.drawSettings();
     const text = t();
     byId('limit-note').textContent = text.limitNote(Number(chosen('limit')));
+    byId('turn-note').textContent = text.turnNote(Number(chosen('turn-limit')));
     byId('level-note').textContent = text.levelNote[chosen('level') as Level];
     const saves = this.readSaves();
     const buttons = [saves.online, saves.ai, saves.local].filter((saved) => saved !== undefined).map((saved) => {
@@ -368,6 +398,7 @@ export class App {
   /** Leaves the table. Unfinished games stay saved. */
   private showMenu(): void {
     this.leave();
+    this.refreshStyle();
     if (location.hash) history.replaceState(null, '', location.pathname + location.search);
     byId('game').hidden = true;
     byId('menu').hidden = false;
@@ -438,6 +469,8 @@ export class App {
     byId('menu').hidden = true;
     byId('game').hidden = false;
     byId('undo').hidden = byId('hint').hidden = mode.kind === 'online';
+    this.refreshStyle();
+    this.stage.setStyle(this.sound.style);
     this.stage.setShowcase(false);
     this.stage.setPosition(this.game.pieces(), true);
     this.stage.markLast(this.game.last ?? null);
@@ -540,8 +573,11 @@ export class App {
   }
 
   private openRoom(room: Room): void {
+    // The host may have changed the look in the menu since.
+    if (room.state.role === 'host') room.setStyle(savedStyle());
     const { state } = room;
-    this.online = { game: state.game, over: false, role: state.role, tips: state.tips, limit: state.limit };
+    const { game, role, tips, limit, turnLimit } = state;
+    this.online = { game, over: false, role, tips, limit, turnLimit };
     this.begin({ kind: 'online', room }, state);
     history.replaceState(null, '', `#join=${room.secret}`);
     room.onState = (next) => this.syncRoom(next);
@@ -672,8 +708,11 @@ export class App {
     if (this.selected && !this.mover) this.clearSelection();
     if (this.selected && state.tips !== this.online.tips) this.showSelection(this.selected);
     if (this.online.limit && !state.limit && this.isOwner) toast(t().limitLifted);
+    else if (this.online.turnLimit && !state.turnLimit && this.isOwner) toast(t().turnLimitLifted);
     this.online.tips = state.tips;
     this.online.limit = state.limit;
+    this.online.turnLimit = state.turnLimit;
+    this.refreshStyle();
     // The settings may be open here while the host changes them.
     this.drawSettings();
     if (state.peerRematch && !state.rematch && this.resultReady) this.showResult();
@@ -844,12 +883,14 @@ export class App {
   private async computerMove(level: Level): Promise<void> {
     const { session } = this;
     this.aiDown = false;
+    this.runWatch();
     let result: SearchResult | null;
     try {
       [result] = await Promise.all([this.ai.think(this.game.moves, level), this.queue.then(() => pause(450))]);
     } catch {
       if (session !== this.session) return;
       this.aiDown = true;
+      this.runWatch();
       this.render();
       return;
     }
@@ -866,6 +907,7 @@ export class App {
     if (!this.game.moves.length || this.busy) return;
     this.session++;
     this.ai.cancel();
+    this.aiDown = false;
     this.resetTable();
     const undone: Played[] = [];
     do {
@@ -1016,11 +1058,11 @@ export class App {
     return spent(this.times, color) + (this.game.turn === color ? this.turnMs : 0);
   }
 
-  /** Clocks on one device start with the first move, and rest while pieces move or the page is hidden. */
+  /** Clocks on one device start with the first move, and rest while pieces move, the page is hidden or the computer is out of order. */
   private runWatch(): void {
     if (this.mode?.kind === 'online') return;
     const playing = this.mode !== null && this.game.outcome().kind === 'playing';
-    this.watch.run(playing && this.game.moves.length > 0 && !this.busy && !document.hidden);
+    this.watch.run(playing && this.game.moves.length > 0 && !this.busy && !this.aiDown && !document.hidden);
   }
 
   /** Books the turn that is about to end. The room does this itself online. */
@@ -1038,10 +1080,9 @@ export class App {
 
   /** Ends the game if the side to move has used up its time. Returns true if it did. */
   private checkTime(): boolean {
-    const { limit } = this.rules;
-    if (!this.mode || !limit || this.game.outcome().kind !== 'playing') return false;
+    if (!this.mode || this.game.outcome().kind !== 'playing') return false;
     const { turn } = this.game;
-    const over = this.used(turn) - limit;
+    const over = overtime(this.rules, spent(this.times, turn), this.turnMs);
     if (this.mode.kind === 'online') {
       const { room } = this.mode;
       if (!room.color || !room.state.synced || room.state.closed) return false;
@@ -1060,14 +1101,27 @@ export class App {
   }
 
   private drawClocks(): void {
-    const { limit } = this.rules;
-    const playing = this.game.outcome().kind === 'playing';
+    const { limit, turnLimit } = this.rules;
+    const outcome = this.game.outcome();
+    const playing = outcome.kind === 'playing';
+    // The clock of a turn that ran out stays at zero, to show how the game ended.
+    const timed = playing || (outcome.reason === 'time' && this.turnMs >= turnLimit);
     for (const color of ['w', 'b'] as const) {
       const used = this.used(color);
       const left = limit - used;
       const low = limit > 0 && left < LOW_MS;
-      renderClock(color === this.facing ? 'player-bottom' : 'player-top', limit ? formatLeft(left) : formatClock(used), low);
-      if (limit && playing && color === this.mover && left < LAST_SECONDS_MS) this.countDown(Math.ceil(left / 1000));
+      const strip = color === this.facing ? 'player-bottom' : 'player-top';
+      renderClock(strip, limit ? formatLeft(left) : formatClock(used), low);
+      const inTurn = turnLimit > 0 && timed && this.game.turn === color;
+      const turnLeft = turnLimit - this.turnMs;
+      renderTurnClock(strip, inTurn ? formatLeft(turnLeft) : null, turnLeft < TURN_LOW_MS);
+      if (!playing || color !== this.mover) continue;
+      // Whichever runs out first is the one worth hearing.
+      const ends = [
+        ...(limit && left < LAST_SECONDS_MS ? [left] : []),
+        ...(inTurn && turnLeft < TURN_LAST_SECONDS_MS ? [turnLeft] : []),
+      ];
+      if (ends.length) this.countDown(Math.ceil(Math.min(...ends) / 1000));
     }
     byId('total').textContent = formatClock(this.totalMs);
   }
@@ -1162,8 +1216,12 @@ export class App {
     const whose = actor === 'you' ? text.yourTurn : text.toMove(actor, turn);
     const title = this.isWatching ? text.watching(whose) : whose;
     if (outcome.check) return renderCaption(text.withCheck(title), text.checkNote);
-    const { limit } = this.rules;
-    const opening = [this.mover ? text.tapToSee : text.whiteStarts, limit ? text.limitNote(limit / MINUTE) : ''].join(' ').trim();
+    const { limit, turnLimit } = this.rules;
+    const opening = [
+      this.mover ? text.tapToSee : text.whiteStarts,
+      limit ? text.limitNote(limit / MINUTE) : '',
+      turnLimit ? text.turnNote(turnLimit / SECOND) : '',
+    ].filter(Boolean).join(' ');
     renderCaption(title, last ? this.recount(last) : opening);
   }
 

@@ -2,13 +2,11 @@ import {
   AdditiveBlending,
   BufferAttribute,
   BufferGeometry,
-  CatmullRomCurve3,
   CircleGeometry,
-  ConeGeometry,
   CylinderGeometry,
-  DoubleSide,
   Group,
   InstancedMesh,
+  MathUtils,
   Matrix4,
   Mesh,
   MeshBasicMaterial,
@@ -18,22 +16,14 @@ import {
   SphereGeometry,
   Vector3,
 } from 'three';
-import { hat, stick, wing } from './enchanted';
-import { join, taper } from './shapes';
+import { Dragon } from './dragon';
+import type { Flyer } from './flyer';
 import { glow, runes } from './textures';
+import { Wisps } from './wisps';
+import { Witch } from './witch';
 
 const CANDLES = 16;
 const STARS = 170;
-
-/** Something that circles the table. */
-interface Flyer {
-  body: Group;
-  wings: Mesh[];
-  radius: number;
-  height: number;
-  /** Radians a second. Negative flies the other way round. */
-  speed: number;
-}
 
 /** What surrounds the board in the witchcraft style. It all stays clear of the squares. */
 export class Ambience extends Group {
@@ -42,7 +32,9 @@ export class Ambience extends Group {
   private readonly wicks: InstancedMesh;
   private readonly flames: Points;
   private readonly candles: { at: Vector3; phase: number }[];
-  private readonly flyers: Flyer[];
+  private readonly flyers: readonly Flyer[] = [new Dragon(), new Witch()];
+  private readonly wisps = new Wisps();
+  private time = 0;
   private readonly placing = new Matrix4();
 
   constructor() {
@@ -84,11 +76,8 @@ export class Ambience extends Group {
     this.wicks.frustumCulled = false;
     this.add(this.circle, this.wax, this.wicks, this.flames, this.stars());
 
-    this.flyers = [
-      { ...this.dragon(), radius: 7.9, height: 1.5, speed: 0.24 },
-      { body: this.witch(), wings: [], radius: 9.2, height: 2.0, speed: -0.33 },
-    ];
     for (const { body } of this.flyers) this.add(body);
+    this.add(this.wisps);
     this.step(0);
   }
 
@@ -121,58 +110,11 @@ export class Ambience extends Group {
     return stars;
   }
 
-  private dragon(): Pick<Flyer, 'body' | 'wings'> {
-    const hide = new MeshStandardMaterial({ color: 0x53408c, roughness: 0.45, metalness: 0.2, side: DoubleSide });
-    const spine = new CatmullRomCurve3([
-      new Vector3(-1.05, 0.02, 0),
-      new Vector3(-0.6, -0.05, 0),
-      new Vector3(0, 0, 0),
-      new Vector3(0.35, 0.14, 0),
-      new Vector3(0.62, 0.12, 0),
-    ]);
-    const parts = [
-      taper(spine, (t) => 0.012 + 0.13 * Math.sin(Math.min(1, t * 1.25) * Math.PI * 0.86) ** 1.6, 30, 10),
-      new SphereGeometry(0.085, 14, 10).scale(1.5, 0.8, 0.9).translate(0.7, 0.13, 0),
-      new ConeGeometry(0.09, 0.2, 3).rotateZ(Math.PI / 2).scale(1, 0.25, 1).translate(-1.08, 0.02, 0),
-      ...[-1, 1].map((side) => new ConeGeometry(0.022, 0.17, 7).rotateZ(1.2).translate(0.6, 0.22, side * 0.05)),
-    ];
-    const body = new Group();
-    body.add(new Mesh(join(parts), hide));
-    const sheet = wing().scale(2.1, 2.1, 2.1);
-    const wings = [1, -1].map((side) => {
-      const mesh = new Mesh(sheet, hide);
-      mesh.position.set(0.05, 0.06, side * 0.06);
-      mesh.scale.z = side;
-      body.add(mesh);
-      return mesh;
-    });
-    return { body, wings };
-  }
-
-  /** A witch on her broomstick, with a lantern hanging from it. */
-  private witch(): Group {
-    const cloth = new MeshStandardMaterial({ color: 0x3a2b66, roughness: 0.6, side: DoubleSide });
-    const straw = new MeshStandardMaterial({ color: 0xd9a95a, roughness: 0.7 });
-    const { felt, ribbon } = hat(0.19, 0.32, -0.12, 0.6);
-    const cloak = taper(
-      new CatmullRomCurve3([new Vector3(0.06, 0.46, 0), new Vector3(-0.06, 0.22, 0), new Vector3(-0.42, 0.12, 0)]),
-      (t) => 0.07 + 0.11 * t,
-      12,
-      12,
-    );
-    const body = new Group();
-    const arm = stick(new Vector3(0.05, 0.36, 0.05), new Vector3(0.36, 0.05, 0), 0.035, 0.02);
-    body.add(new Mesh(join([cloak, arm, new SphereGeometry(0.085, 14, 10).translate(0.07, 0.53, 0), ...felt]), cloth));
-    const twigs = new ConeGeometry(0.12, 0.42, 10).rotateZ(-Math.PI / 2).translate(-0.72, 0, 0);
-    body.add(new Mesh(join([stick(new Vector3(-0.6, 0, 0), new Vector3(0.75, 0.04, 0), 0.022), twigs, ribbon]), straw));
-    const lantern = new Mesh(new SphereGeometry(0.05, 12, 8), new MeshBasicMaterial({ color: 0xffd27a, toneMapped: false }));
-    lantern.position.set(0.7, -0.09, 0);
-    body.add(lantern);
-    return body;
-  }
-
   /** Poses everything for a moment in time. */
   step(time: number): void {
+    // The time stands still while another style is shown.
+    const dt = MathUtils.clamp(time - this.time, 0, 0.1);
+    this.time = time;
     this.circle.rotation.z = time * 0.03;
     const flame = this.flames.geometry.attributes.position as BufferAttribute;
     this.candles.forEach(({ at, phase }, i) => {
@@ -184,14 +126,16 @@ export class Ambience extends Group {
     });
     this.wax.instanceMatrix.needsUpdate = this.wicks.instanceMatrix.needsUpdate = flame.needsUpdate = true;
     (this.flames.material as PointsMaterial).size = 0.75 + Math.sin(time * 11) * 0.04 + Math.sin(time * 17.3) * 0.03;
-    for (const { body, wings, radius, height, speed } of this.flyers) {
+    for (const flyer of this.flyers) {
+      const { body, radius, height, speed } = flyer;
       const angle = time * speed + radius;
       body.position.set(Math.cos(angle) * radius, height + Math.sin(time * 0.9 + radius) * 0.3, Math.sin(angle) * radius);
       // Bodies point along +x; this turns them along the circle, banking inward.
       body.rotation.set(0, -angle - Math.sign(speed) * (Math.PI / 2), 0);
       body.rotateX(Math.sign(speed) * 0.25);
-      const beat = Math.sin(time * 5.2) * 0.55 - 0.15;
-      wings.forEach((mesh, i) => (mesh.rotation.x = i ? -beat : beat));
+      flyer.pose(time);
+      flyer.breathe(time, dt, this.wisps);
     }
+    this.wisps.step(dt);
   }
 }

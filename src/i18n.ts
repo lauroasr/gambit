@@ -56,7 +56,8 @@ const EN_STATIC = {
   style: 'Style',
   classic: 'Classic',
   magic: 'Witchcraft',
-  timeEach: 'Minutes for each player',
+  timeEach: 'Minutes for each player, whole game',
+  timeTurn: 'Time for each turn',
   noLimit: 'No limit',
   gameTime: 'Game time',
   tips: 'Danger tips',
@@ -108,7 +109,8 @@ const PT_STATIC: Record<StaticKey, string> = {
   style: 'Estilo',
   classic: 'Clássico',
   magic: 'Bruxaria',
-  timeEach: 'Minutos para cada jogador',
+  timeEach: 'Minutos por jogador, na partida toda',
+  timeTurn: 'Tempo por turno',
   noLimit: 'Sem limite',
   gameTime: 'Tempo de partida',
   tips: 'Avisos de perigo',
@@ -143,10 +145,13 @@ export interface Messages {
   magicPiece: Record<PieceSymbol, string>;
   /** Under the choice of minutes. 0 means no limit. */
   limitNote: (minutes: number) => string;
+  /** Under the choice of time for each turn. 0 means no limit. */
+  turnNote: (seconds: number) => string;
   /** Says why the king may not enter a square. */
   guardedNote: (by: PieceSymbol, from: string) => { title: string; detail: string };
   gameLength: (time: string) => string;
   limitLifted: string;
+  turnLimitLifted: string;
 
   tools: {
     undo: string;
@@ -241,6 +246,8 @@ const EN_PIECE: Record<PieceSymbol, string> = {
 const EN_COLOR: Record<Color, string> = { w: 'Gold', b: 'Black' };
 const enActor = (actor: Actor, color: Color): string =>
   ({ you: 'You', computer: 'Computer', friend: 'Friend', side: EN_COLOR[color] })[actor];
+const enSpan = (seconds: number): string =>
+  seconds < 60 ? `${seconds} seconds` : seconds === 60 ? '1 minute' : `${seconds / 60} minutes`;
 const enReason = (reason: MoveReason): string => {
   switch (reason.kind) {
     case 'promotes':
@@ -292,15 +299,18 @@ const en: Messages = {
     time: 'Time ran out, but the other side has only a king left.',
   },
   key: { move: 'Can move here', capture: 'Can capture', risky: 'You could lose it', guarded: 'Attacked, not allowed' },
-  magicPiece: { p: 'apprentice', n: 'dragon', b: 'wizard', r: 'enchanted tower', q: 'witch', k: 'sorcerer king' },
+  magicPiece: { p: 'cauldron', n: 'dragon', b: 'wizard', r: 'enchanted tower', q: 'witch', k: 'sorcerer king' },
   limitNote: (minutes) =>
     minutes ? `Whoever uses up ${minutes} minutes loses.` : 'No limit. Time is still counted.',
+  turnNote: (seconds) =>
+    seconds ? `Whoever takes longer than ${enSpan(seconds)} to move loses.` : 'Think about each move as long as you like.',
   guardedNote: (by, from) => ({
     title: 'The king cannot go there',
     detail: `The ${EN_PIECE[by]} on ${from} attacks that square.`,
   }),
   gameLength: (time) => `Game time: ${time}.`,
   limitLifted: 'No time limit: your friend has an older version of Gambit.',
+  turnLimitLifted: 'No limit for each turn: your friend has an older version of Gambit.',
   tools: { undo: 'Undo', hint: 'Hint', top: 'Top view', threeD: '3D view', turn: 'Turn', resign: 'Resign', rematch: 'Rematch' },
   resume: 'Continue your game',
   you: 'You',
@@ -396,6 +406,8 @@ const ptThe = (piece: PieceSymbol): string => `${isFeminine(piece) ? 'a' : 'o'} 
 const ptA = (piece: PieceSymbol): string => `${isFeminine(piece) ? 'uma' : 'um'} ${PT_PIECE[piece]}`;
 const PT_COLOR: Record<Color, string> = { w: 'Douradas', b: 'Pretas' };
 const ptColor = (color: Color): string => PT_COLOR[color].toLowerCase();
+const ptSpan = (seconds: number): string =>
+  seconds < 60 ? `${seconds} segundos` : seconds === 60 ? '1 minuto' : `${seconds / 60} minutos`;
 const ptReason = (reason: MoveReason): string => {
   switch (reason.kind) {
     case 'promotes':
@@ -447,15 +459,18 @@ const pt: Messages = {
     time: 'O tempo acabou, mas o outro lado só tem o rei.',
   },
   key: { move: 'Pode ir', capture: 'Pode capturar', risky: 'Pode perder a peça', guarded: 'Atacada, não pode' },
-  magicPiece: { p: 'aprendiz', n: 'dragão', b: 'mago', r: 'torre encantada', q: 'bruxa', k: 'rei feiticeiro' },
+  magicPiece: { p: 'caldeirão', n: 'dragão', b: 'mago', r: 'torre encantada', q: 'bruxa', k: 'rei feiticeiro' },
   limitNote: (minutes) =>
     minutes ? `Quem gastar ${minutes} minutos perde.` : 'Sem limite. O tempo é contado mesmo assim.',
+  turnNote: (seconds) =>
+    seconds ? `Quem demorar mais de ${ptSpan(seconds)} em um lance perde.` : 'Pense em cada lance o quanto quiser.',
   guardedNote: (by, from) => ({
     title: 'O rei não pode ir para lá',
     detail: `${capital(ptThe(by))} em ${from} ataca essa casa.`,
   }),
   gameLength: (time) => `Tempo de partida: ${time}.`,
   limitLifted: 'Sem limite de tempo: seu amigo está com uma versão antiga do Gambit.',
+  turnLimitLifted: 'Sem limite por turno: seu amigo está com uma versão antiga do Gambit.',
   tools: { undo: 'Desfazer', hint: 'Dica', top: 'De cima', threeD: 'Em 3D', turn: 'Girar', resign: 'Desistir', rematch: 'Revanche' },
   resume: 'Continuar a partida',
   you: 'Você',

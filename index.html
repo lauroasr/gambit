@@ -91,6 +91,18 @@
           </div>
           <p class="note" id="limit-note"></p>
         </fieldset>
+        <fieldset>
+          <legend data-i18n="timeTurn">Time for each turn</legend>
+          <div class="segments">
+            <label><input type="radio" name="turn-limit" value="0" aria-label="No limit" data-i18n-label="noLimit" /><span>∞</span></label>
+            <label><input type="radio" name="turn-limit" value="15" /><span>15s</span></label>
+            <label><input type="radio" name="turn-limit" value="30" /><span>30s</span></label>
+            <label><input type="radio" name="turn-limit" value="60" /><span>1m</span></label>
+            <label><input type="radio" name="turn-limit" value="120" /><span>2m</span></label>
+            <label><input type="radio" name="turn-limit" value="300" /><span>5m</span></label>
+          </div>
+          <p class="note" id="turn-note"></p>
+        </fieldset>
         <label class="switch"><span><b data-i18n="tips">Danger tips</b><small data-i18n="tipsNote">Warn when a move could lose the piece.</small></span><input type="checkbox" role="switch" id="rule-tips" /></label>
       </div>
       <p class="version" id="version"></p>
