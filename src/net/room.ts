@@ -1,6 +1,7 @@
 import type { Color } from 'chess.js';
 import { storage } from '../storage';
 import type { Rules } from '../game/clock';
+import type { Style } from '../scene/style';
 import {
   type RoomState,
   addMove,
@@ -65,8 +66,9 @@ export class Room {
     this.catchUpUntil = reopened ? Infinity : 0;
   }
 
-  static create(hostColor: Color, rules: Rules): Room {
-    return new Room(createSecret(), createState(crypto.randomUUID(), 'host', hostColor, rules), false);
+  static create(hostColor: Color, rules: Rules, style: Style): Room {
+    const state = createState(crypto.randomUUID(), 'host', hostColor, rules, Date.now(), style);
+    return new Room(createSecret(), state, false);
   }
 
   /** Opens an invite. Returns to the same seat if this device already has one. */
@@ -75,6 +77,14 @@ export class Room {
     const saved = storage.get(storageKey(secret));
     if (!saved) return new Room(secret, fresh, false);
     return new Room(secret, restoreState(fresh, JSON.parse(saved) as Partial<RoomState>), true);
+  }
+
+  /** Notes a look picked in the menu for a game this device joined. A host's look is read when the game opens. */
+  static rememberStyle(secret: string, style: Style): void {
+    const saved = storage.get(storageKey(secret));
+    if (!saved) return;
+    const state = JSON.parse(saved) as Partial<RoomState>;
+    if (state.role !== 'host') storage.set(storageKey(secret), JSON.stringify({ ...state, ownStyle: style }));
   }
 
   get link(): string {
@@ -135,6 +145,13 @@ export class Room {
     if (this.state.role === 'host') this.commit({ ...this.state, tips });
   }
 
+  /** Changes the look: for the guests too if we host the game, or else only here. */
+  setStyle(style: Style): void {
+    const { role, ownStyle } = this.state;
+    if (role === 'host' ? style === this.state.style : style === ownStyle) return;
+    this.commit({ ...this.state, ...(role === 'host' ? { style } : { ownStyle: style }) });
+  }
+
   requestRematch(): void {
     if (this.color) this.commit(startRematch({ ...this.state, rematch: true }));
   }
@@ -183,9 +200,11 @@ export class Room {
     const ended = theirs.game === game && ((theirs.resigned && !resigned) || (theirs.expired && !expired));
     if (!newer && !ended) {
       // Rules may change without a move. Both tabs publish, so they have to agree.
-      const { tips, limit } = theirs;
-      if (theirs.game !== game || (tips === this.state.tips && limit === this.state.limit)) return;
-      this.state = { ...this.state, tips, limit };
+      const { tips, limit, turnLimit, style, ownStyle } = theirs;
+      const shared = { tips, limit, turnLimit, style, ownStyle };
+      const same = (Object.keys(shared) as (keyof typeof shared)[]).every((key) => shared[key] === this.state[key]);
+      if (theirs.game !== game || same) return;
+      this.state = { ...this.state, ...shared };
       this.onState(this.state);
       return;
     }

@@ -249,9 +249,15 @@ const metal = (color: number, emissive: number): MeshStandardMaterial =>
   new MeshStandardMaterial({ color, metalness: 0.7, roughness: 0.3, emissive, emissiveIntensity: 0.4, side: DoubleSide });
 /** Pearl on gold and silver on black, so the two sides never share a colour. */
 const TRIM: Record<Color, MeshStandardMaterial> = { w: metal(0xfff3dc, 0x5b4a30), b: metal(0xc3ccd6, 0x2b333c) };
-const LIGHT: Record<Color, MeshBasicMaterial> = {
-  w: new MeshBasicMaterial({ color: 0xffe9a8, toneMapped: false }),
-  b: new MeshBasicMaterial({ color: 0xb79cff, toneMapped: false }),
+const shine = (color: number): MeshBasicMaterial => new MeshBasicMaterial({ color, toneMapped: false });
+const CROWN: Record<Color, MeshBasicMaterial> = { w: shine(0xffe9a8), b: shine(0xb79cff) };
+/** Each kind glows in its own colour, on both sides, which helps to tell them apart. Kings glow like their side. */
+const LIGHT: Record<Exclude<PieceSymbol, 'k'>, MeshBasicMaterial> = {
+  p: shine(0x62d67c),
+  n: shine(0xff7a3a),
+  b: shine(0x86d4ff),
+  r: shine(0xffc863),
+  q: shine(0xff86d8),
 };
 const ghost = new MeshStandardMaterial({
   color: 0xffd98a,
@@ -286,7 +292,7 @@ export class PieceModel extends Group {
     const detail = new Mesh(trim, TRIM[color]);
     detail.castShadow = true;
     this.add(solid, detail);
-    if (light) this.add(new Mesh(light, LIGHT[color]));
+    if (light) this.add(new Mesh(light, kind === 'k' ? CROWN[color] : LIGHT[kind]));
     if (wing) {
       for (const side of [1, -1]) {
         const mesh = new Mesh(wing.geometry, this.material);

@@ -4,17 +4,27 @@ import type { Color } from 'chess.js';
 export interface Rules {
   /** Milliseconds each player has for the whole game. 0 means no limit. */
   limit: number;
+  /** Milliseconds a player may think about a single move. 0 means no limit. */
+  turnLimit: number;
   /** Whether squares where a piece could be lost are pointed out. */
   tips: boolean;
 }
 
-export const DEFAULT_RULES: Rules = { limit: 0, tips: true };
+export const DEFAULT_RULES: Rules = { limit: 0, turnLimit: 0, tips: true };
 export const MAX_LIMIT = 24 * 3600_000;
 
 /** Time a side has spent on its finished moves. Moves alternate, White first. */
 export function spent(times: readonly number[], color: Color): number {
   const first = color === 'w' ? 0 : 1;
   return times.reduce((sum, ms, i) => (i % 2 === first ? sum + ms : sum), 0);
+}
+
+/**
+ * By how much a side has overrun its time, or a negative number if it has not.
+ * `turn` is the time spent on one move, and `before` on all the moves before it.
+ */
+export function overtime({ limit, turnLimit }: Pick<Rules, 'limit' | 'turnLimit'>, before: number, turn: number): number {
+  return Math.max(limit ? before + turn - limit : -Infinity, turnLimit ? turn - turnLimit : -Infinity);
 }
 
 /** Matches a list of times to a number of moves. Old saves have none. */

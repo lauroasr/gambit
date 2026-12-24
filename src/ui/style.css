@@ -123,6 +123,9 @@ svg { width: 24px; height: 24px; display: block; }
 .who { display: grid; flex: 1; min-width: 0; line-height: 1.2; }
 .line { display: flex; align-items: center; min-width: 0; }
 .player time { flex: none; min-width: 58px; padding: 5px 8px; border-radius: 8px; text-align: center; font-weight: 600; font-variant-numeric: tabular-nums; background: rgb(0 0 0 / 0.3); color: var(--muted); }
+.player .turn { flex: none; min-width: 46px; padding: 4px 7px; border-radius: 8px; border: 1.5px solid var(--line); text-align: center; font-size: 0.92rem; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ivory); }
+.player.yours .turn { border-color: var(--gold); }
+.player .turn.low { border-color: var(--red); color: var(--red); }
 .player.active time { color: var(--ivory); }
 .player.yours time { background: var(--gold); color: #1a1406; }
 .player time.low, .player.yours time.low { background: var(--red); color: #2a0a03; }
@@ -204,10 +207,14 @@ svg { width: 24px; height: 24px; display: block; }
 
 /* Wide screens: panels move beside the board. BESIDE in app.ts repeats this query. */
 @media (min-width: 860px) and (min-aspect-ratio: 11/10), (max-height: 520px) and (orientation: landscape) {
-  .menu { justify-content: center; padding-left: clamp(24px, 7vw, 110px); background: linear-gradient(to right, rgb(var(--shade) / 0.9), rgb(var(--shade) / 0.55) 34%, transparent 60%); overflow-y: auto; }
+  .menu { justify-content: safe center; padding-left: clamp(24px, 7vw, 110px); background: linear-gradient(to right, rgb(var(--shade) / 0.9), rgb(var(--shade) / 0.55) 34%, transparent 60%); overflow-y: auto; }
   .menu > * { max-width: min(380px, 44vw); }
   .menu header { padding-top: 0; }
   .bar.top { inset: 0 auto auto 0; width: 320px; }
+  /* There is height to spare here, so the opponent gets a row of their own, as wide as the player's. */
+  .bar.top .player { grid-area: 2 / 1 / auto / -1; margin-left: 4px; }
+  #sound { grid-column: 3; }
+  #settings-open { grid-column: 4; }
   .bottom { inset: auto auto 0 0; width: 320px; max-width: none; margin: 0; padding-left: calc(env(safe-area-inset-left) + 12px); }
   .caption { min-height: 104px; }
   #result { margin: auto 32px 32px auto; }
@@ -220,6 +227,11 @@ svg { width: 24px; height: 24px; display: block; }
   .choice { padding: 9px 14px; }
   .setup { gap: 10px; padding: 14px; }
   .bar.top, .bottom { width: 290px; }
+  /* No height for a second row, so one clock has to do: the turn's while it runs. Sound is in the settings too. */
+  .bar.top { grid-template-columns: 44px minmax(0, 1fr) 44px; }
+  .bar.top .player { grid-area: auto; margin-left: 0; }
+  .bar.top .turn:not([hidden]) + time, #sound { display: none; }
+  #settings-open { grid-column: auto; }
 }
 /* Narrow phones need the room for names and clocks. Sound is in the settings too. */
 @media (max-width: 400px) {

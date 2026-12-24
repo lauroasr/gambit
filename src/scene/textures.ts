@@ -137,6 +137,36 @@ export function runes(size = 1024): Texture {
   return new CanvasTexture(canvas);
 }
 
+/** Rows of overlapping scales, as heights for a bump map. Repeats in both directions. */
+export function scales(size = 128): Texture {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext('2d') as CanvasRenderingContext2D;
+  ctx.fillStyle = '#000000';
+  ctx.fillRect(0, 0, size, size);
+  const step = size / 4;
+  // Later rows cover the roots of earlier ones, like tiles on a roof.
+  for (let row = -1; row <= 9; row++) {
+    for (let column = -1; column <= 4; column++) {
+      const x = (row * step) / 2;
+      const y = (column + (row & 1 ? 0.5 : 0)) * step + step / 2;
+      const shade = ctx.createRadialGradient(x, y, 0, x, y, step * 0.62);
+      shade.addColorStop(0, '#ffffff');
+      shade.addColorStop(0.75, '#9a9a9a');
+      shade.addColorStop(1, '#101010');
+      ctx.fillStyle = shade;
+      ctx.beginPath();
+      ctx.arc(x, y, step * 0.62, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  const texture = new CanvasTexture(canvas);
+  texture.wrapS = texture.wrapT = RepeatWrapping;
+  texture.repeat.set(14, 3);
+  texture.anisotropy = 4;
+  return texture;
+}
+
 /** File letters and rank numbers for the frame, drawn once for each side. */
 export function coordinates(span: number, inset: number, color: string, size = 2048): Texture {
   const canvas = document.createElement('canvas');

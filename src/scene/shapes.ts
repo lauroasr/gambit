@@ -32,6 +32,15 @@ export function join(parts: BufferGeometry[]): BufferGeometry {
   return mergeVertices(mergeGeometries(plain), 1e-4);
 }
 
+/** Shares every vertex and shades the result evenly, for shapes bent after they were built. */
+export function smooth(geometry: BufferGeometry): BufferGeometry {
+  geometry.deleteAttribute('normal');
+  geometry.deleteAttribute('uv');
+  const shared = mergeVertices(geometry, 1e-4);
+  shared.computeVertexNormals();
+  return shared.toNonIndexed();
+}
+
 export function lathe(path: Path, segments = SEGMENTS): LatheGeometry {
   return new LatheGeometry(path.getPoints(8), segments);
 }

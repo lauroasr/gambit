@@ -1,6 +1,7 @@
 import type { Color } from 'chess.js';
-import { DEFAULT_RULES, MAX_LIMIT, type Rules, fitTimes, spent } from '../game/clock';
+import { DEFAULT_RULES, MAX_LIMIT, type Rules, fitTimes, overtime, spent } from '../game/clock';
 import { isPlayable, other } from '../game/match';
+import type { Style } from '../scene/style';
 
 /**
  * Both phones publish their whole view of the game, and each merges what it
@@ -10,6 +11,8 @@ import { isPlayable, other } from '../game/match';
 
 /** Clocks on two phones may differ by this much before they are corrected. */
 const DRIFT_MS = 2500;
+/** Time left to answer a move that arrives late, so nobody loses a turn before seeing it. */
+const ANSWER_MS = 10_000;
 
 export type Role = 'host' | 'guest' | 'watcher';
 
@@ -38,7 +41,13 @@ export interface RoomState {
   /** Set by the host. */
   limit: number;
   /** Set by the host. */
+  turnLimit: number;
+  /** Set by the host. */
   tips: boolean;
+  /** How the host's table looks. */
+  style: Style;
+  /** The look this device chose for this game, if it did. Never sent. */
+  ownStyle: Style | null;
   rematch: boolean;
   peerRematch: boolean;
   /** The host withdrew the invite. */
@@ -64,6 +73,10 @@ export interface Snapshot {
   expired: Color | null;
   limit: number;
   tips: boolean;
+  /** Missing from versions before 1.2, and then null. */
+  turnLimit: number | null;
+  /** Missing from versions before 1.2. */
+  style: Style;
 }
 
 export function createState(
@@ -72,6 +85,7 @@ export function createState(
   hostColor: Color,
   rules: Rules = DEFAULT_RULES,
   now = Date.now(),
+  style: Style = 'classic',
 ): RoomState {
   return {
     id,
@@ -88,7 +102,10 @@ export function createState(
     resigned: null,
     expired: null,
     limit: rules.limit,
+    turnLimit: rules.turnLimit,
     tips: rules.tips,
+    style,
+    ownStyle: null,
     rematch: false,
     peerRematch: false,
     closed: false,
@@ -123,8 +140,13 @@ export function turnMs(state: RoomState, now = Date.now()): number {
 
 /** By how much the side to move has overrun its time, or a negative number if it has not. */
 export function overrun(state: RoomState, now = Date.now()): number {
-  if (!state.limit) return -Infinity;
-  return spent(state.times, turnAfter(state.moves.length)) + turnMs(state, now) - state.limit;
+  return overtime(state, spent(state.times, turnAfter(state.moves.length)), turnMs(state, now));
+}
+
+/** The look this device should use for a room. A guest starts with the host's witchcraft, and may still choose. */
+export function roomStyle(state: RoomState, saved: Style): Style {
+  if (state.role === 'host') return state.style;
+  return state.ownStyle ?? (state.style === 'magic' ? 'magic' : saved);
 }
 
 /** Adds a move of this device's player, with the time it took. */
@@ -151,9 +173,11 @@ export function stop(state: RoomState, how: 'resigned' | 'expired', color: Color
 }
 
 export function toSnapshot(state: RoomState, now = Date.now()): Snapshot {
-  const { id, hostColor, guest, game, moves, resigned, rematch, closed, times, expired, limit, tips } = state;
+  const { id, hostColor, guest, game, moves, resigned, rematch, closed, times, expired, limit, turnLimit, tips, style } = state;
   const running = Math.round(turnMs(state, now));
-  return { v: 1, from: id, hostColor, guest, game, moves, resigned, rematch, closed, times, turnMs: running, expired, limit, tips };
+  return {
+    v: 1, from: id, hostColor, guest, game, moves, resigned, rematch, closed, times, turnMs: running, expired, limit, turnLimit, tips, style,
+  };
 }
 
 /** Checks untrusted JSON from the network. Returns null for anything malformed. */
@@ -170,6 +194,7 @@ export function parseSnapshot(value: unknown): Snapshot | null {
   const isTime = (n: unknown): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0;
   if (s.expired !== undefined && s.expired !== null && !isColor(s.expired)) return null;
   if (s.limit !== undefined && !(isTime(s.limit) && s.limit <= MAX_LIMIT)) return null;
+  if (s.turnLimit !== undefined && !(isTime(s.turnLimit) && s.turnLimit <= MAX_LIMIT)) return null;
   if (s.turnMs !== undefined && !isTime(s.turnMs)) return null;
   const { times } = s;
   if (times !== undefined && times !== null) {
@@ -190,8 +215,14 @@ export function parseSnapshot(value: unknown): Snapshot | null {
     expired: (s.expired as Color | null | undefined) ?? null,
     limit: (s.limit as number | undefined) ?? 0,
     tips: s.tips !== false,
+    turnLimit: (s.turnLimit as number | undefined) ?? null,
+    style: s.style === 'magic' ? 'magic' : 'classic',
   };
 }
+
+/** The earliest a turn may have begun for a player who only now sees the move before it, however late that move is. */
+const answerable = (turnLimit: number, now: number): number =>
+  turnLimit ? now - Math.max(0, turnLimit - ANSWER_MS) : -Infinity;
 
 /**
  * Adds the peer's new move. A peer can only ever be one move ahead, their own;
@@ -210,10 +241,14 @@ function extend(state: RoomState, snap: Snapshot, sender: Color, catchUp: boolea
   const measured = [...state.times, Math.round(turnMs(state, now))];
   const times = snap.times ? [...state.times, ...snap.times.slice(mine.length)] : fitTimes(measured, theirs.length);
   // We may have claimed the win while a move made in time was still on its way. Then the move counts.
-  if (state.expired && (state.expired !== sender || spent(times, sender) >= state.limit)) return state;
-  const turnAt = Math.min(now, Math.max(state.turnAt, now - snap.turnMs));
+  if (state.expired) {
+    const last = times[mine.length];
+    if (state.expired !== sender || overtime(state, spent(times, sender) - last, last) >= 0) return state;
+  }
+  const floorAt = Math.min(now, Math.max(state.turnAt, answerable(state.turnLimit, now)));
+  const turnAt = Math.max(floorAt, now - snap.turnMs);
   const revived = state.expired ? { expired: null, stoppedAt: null, rematch: false } : {};
-  return { ...state, ...revived, moves: theirs, times, floorAt: state.turnAt, turnAt };
+  return { ...state, ...revived, moves: theirs, times, floorAt, turnAt };
 }
 
 /** Takes the longer of both views of the current turn, so a phone that slept catches up. */
@@ -232,7 +267,7 @@ function applyEnding(state: RoomState, snap: Snapshot, sender: Color, now: numbe
   let next = state;
   if (snap.resigned === sender && !next.resigned) next = stop(next, 'resigned', sender, now);
   const current = snap.moves.length === next.moves.length && snap.expired === turnAfter(next.moves.length);
-  if (current && !next.expired && next.limit && (snap.expired === sender || overrun(next, now) >= 0)) {
+  if (current && !next.expired && (next.limit || next.turnLimit) && (snap.expired === sender || overrun(next, now) >= 0)) {
     next = stop(next, 'expired', snap.expired as Color, now);
   }
   return next;
@@ -256,28 +291,42 @@ function mergeAsHost(state: RoomState, snap: Snapshot, catchUp: boolean, now: nu
   const next = { ...state, guest: snap.from };
   // A friend on a version without clocks could never lose on time, so nobody can.
   if (!snap.times) next.limit = 0;
+  // The same goes for a version that does not know about time for each turn.
+  if (snap.turnLimit === null) next.turnLimit = 0;
   if (snap.game !== state.game) return next;
   return startRematch(mergeSeated(next, snap, other(state.hostColor), catchUp, now), now);
 }
 
-/** Puts a new visitor in the guest's seat. The previous guest becomes a watcher. */
-export function reseat(state: RoomState, guest: string): RoomState {
-  return state.role === 'host' ? { ...state, guest, peerRematch: false } : state;
+/** Puts a new visitor in the guest's seat. The previous guest becomes a watcher, and their turn starts over. */
+export function reseat(state: RoomState, guest: string, now = Date.now()): RoomState {
+  if (state.role !== 'host') return state;
+  const theirTurn = state.stoppedAt === null && turnAfter(state.moves.length) !== state.hostColor;
+  return { ...state, guest, peerRematch: false, ...(theirTurn ? { turnAt: now, floorAt: now } : {}) };
 }
 
 function mergeAsGuest(state: RoomState, snap: Snapshot, catchUp: boolean, now: number): RoomState {
   if (snap.closed) return { ...state, closed: true };
   const role: Role = snap.guest === null || snap.guest === state.id ? 'guest' : 'watcher';
   const seatChanged = role !== state.role;
-  const { limit, tips } = snap;
+  const { limit, tips, style } = snap;
+  const turnLimit = snap.turnLimit ?? 0;
   if (!state.synced || snap.game > state.game || role === 'watcher' || seatChanged) {
     if (!isPlayable(snap.moves)) return state;
     if (state.synced && snap.game < state.game) return state;
     const same = state.synced && snap.game === state.game;
     // A watcher only ever moves forward within a game.
     if (same && !seatChanged && snap.moves.length < state.moves.length) return state;
-    const over = snap.resigned !== null || snap.expired !== null;
+    const times = fitTimes(snap.times, snap.moves.length);
+    const mine = turnAfter(snap.moves.length);
+    let { expired } = snap;
     let turnAt = now - snap.turnMs;
+    // The first move of a rematch may have waited for us, like any other move.
+    const unseen = !same || snap.moves.length > state.moves.length;
+    if (unseen && role === 'guest' && mine !== snap.hostColor && snap.moves.length) {
+      turnAt = Math.max(turnAt, answerable(turnLimit, now));
+      if (expired === mine && overtime({ limit, turnLimit }, spent(times, mine), now - turnAt) < 0) expired = null;
+    }
+    const over = snap.resigned !== null || expired !== null;
     // Snapshots repeat every few seconds; only a real difference is worth redrawing.
     // Versions before 1.1 do not say how long the turn has lasted.
     const steady = !snap.times || Math.abs(turnAt - state.turnAt) < DRIFT_MS || (over && state.stoppedAt !== null);
@@ -289,21 +338,23 @@ function mergeAsGuest(state: RoomState, snap: Snapshot, catchUp: boolean, now: n
       guest: snap.guest,
       game: snap.game,
       moves: snap.moves,
-      times: fitTimes(snap.times, snap.moves.length),
+      times,
       turnAt,
       floorAt: turnAt,
       stoppedAt: over ? (state.stoppedAt ?? now) : null,
       resigned: snap.resigned,
-      expired: snap.expired,
+      expired,
       limit,
+      turnLimit,
       tips,
+      style,
       rematch: false,
       peerRematch: snap.rematch,
       synced: true,
     };
   }
   if (snap.game < state.game) return state;
-  const next = { ...state, role, guest: snap.guest ?? state.guest, limit, tips };
+  const next = { ...state, role, guest: snap.guest ?? state.guest, limit, turnLimit, tips, style };
   return mergeSeated(next, snap, state.hostColor, catchUp, now);
 }
 
