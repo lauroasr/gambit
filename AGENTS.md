@@ -10,4 +10,4 @@ Start with `README.md`. This file holds only what the project cannot show you.
 - **To see or drive the game,** use Playwright with `window.gambit` (the running `App`). The board is one canvas, so find squares with `stage.squareOnScreen`. `e2e/table.ts` has ready helpers.
 - **`npm run e2e` takes about 5 minutes.** Run parts with `-g`. It reuses whatever is on port 4179 without rebuilding, so stop old servers first. Set `GAMBIT_URL` to the live address to test the published site.
 - **Code rules:** a concise JSDoc on methods, for what the signature does not say. Never `any` or `eslint-disable`. Run lint and unit tests before calling work done.
-- **Known gaps:** the board has no keyboard or screen reader support. Battery-saver mode, waking from sleep and iPhone sound were only simulated, never tried on a real phone.
+- **Known gaps:** the board has no keyboard or screen reader support. Battery-saver mode and waking from sleep were only simulated, never tried on a real phone.
