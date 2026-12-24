@@ -18,9 +18,12 @@
     <canvas id="stage" aria-label="Chess board" data-i18n-label="board"></canvas>
 
     <main id="menu" class="menu" hidden>
-      <div class="segments languages" role="radiogroup" aria-label="Language" data-i18n-label="language">
-        <label><input type="radio" name="lang" value="en" aria-label="English" /><span>EN</span></label>
-        <label><input type="radio" name="lang" value="pt" aria-label="Português" /><span>PT</span></label>
+      <div class="corner">
+        <div class="segments languages" role="radiogroup" aria-label="Language" data-i18n-label="language">
+          <label><input type="radio" name="lang" value="en" aria-label="English" /><span>EN</span></label>
+          <label><input type="radio" name="lang" value="pt" aria-label="Português" /><span>PT</span></label>
+        </div>
+        <button class="icon" data-settings aria-label="Settings" data-i18n-label="settings"></button>
       </div>
       <header>
         <h1>Gambit</h1>
@@ -31,6 +34,13 @@
         <button class="choice" id="go-ai"><b data-i18n="playComputer">Play the computer</b><span data-i18n="playComputerNote">Easy, medium or hard</span></button>
         <button class="choice" id="go-online"><b data-i18n="invite">Invite a friend</b><span data-i18n="inviteNote">Send a link, play on two phones</span></button>
         <button class="choice" id="go-local"><b data-i18n="share">Share this device</b><span data-i18n="shareNote">Two players take turns</span></button>
+        <div class="styles">
+          <span data-i18n="style">Style</span>
+          <div class="segments" role="radiogroup" aria-label="Style" data-i18n-label="style">
+            <label><input type="radio" name="style" value="classic" /><span data-i18n="classic">Classic</span></label>
+            <label><input type="radio" name="style" value="magic" /><span data-i18n="magic">Witchcraft</span></label>
+          </div>
+        </div>
       </section>
       <section class="setup" id="menu-ai" hidden>
         <fieldset>
@@ -64,18 +74,41 @@
         </fieldset>
         <div class="row"><button class="quiet" data-home data-i18n="back">Back</button><button class="solid" id="start-online" data-i18n="createInvite">Create invite</button></div>
       </section>
+      <section class="setup" id="menu-local" hidden>
+        <div class="row"><button class="quiet" data-home data-i18n="back">Back</button><button class="solid" id="start-local" data-i18n="start">Start game</button></div>
+      </section>
+      <!-- Moved into whichever setup is open. -->
+      <div class="rules" id="rules">
+        <fieldset>
+          <legend data-i18n="timeEach">Minutes for each player</legend>
+          <div class="segments">
+            <label><input type="radio" name="limit" value="0" aria-label="No limit" data-i18n-label="noLimit" /><span>∞</span></label>
+            <label><input type="radio" name="limit" value="5" /><span>5</span></label>
+            <label><input type="radio" name="limit" value="10" /><span>10</span></label>
+            <label><input type="radio" name="limit" value="15" /><span>15</span></label>
+            <label><input type="radio" name="limit" value="30" /><span>30</span></label>
+            <label><input type="radio" name="limit" value="60" /><span>60</span></label>
+          </div>
+          <p class="note" id="limit-note"></p>
+        </fieldset>
+        <label class="switch"><span><b data-i18n="tips">Danger tips</b><small data-i18n="tipsNote">Warn when a move could lose the piece.</small></span><input type="checkbox" role="switch" id="rule-tips" /></label>
+      </div>
+      <p class="version" id="version"></p>
     </main>
 
     <div id="game" hidden>
       <header class="bar top" id="top-bar">
         <button class="icon" id="to-menu" aria-label="Menu" data-i18n-label="menu"></button>
         <div class="player" id="player-top"></div>
-        <button class="icon language" id="language" aria-label="Language" data-i18n-label="language"></button>
         <button class="icon" id="sound" aria-label="Sound" data-i18n-label="sound"></button>
+        <button class="icon" id="settings-open" data-settings aria-label="Settings" data-i18n-label="settings"></button>
       </header>
       <footer class="bottom" id="bottom-bar">
         <div class="player" id="player-bottom"></div>
-        <div class="caption" id="caption" role="status" aria-live="polite"></div>
+        <div class="says" id="says">
+          <div class="caption" id="caption" role="status" aria-live="polite"></div>
+          <time class="total" id="total" aria-label="Game time" data-i18n-label="gameTime"></time>
+        </div>
         <nav class="tools">
           <button id="undo"></button>
           <button id="hint"></button>
@@ -96,6 +129,29 @@
       <button class="text" id="cancel-invite" data-i18n="cancelInvite">Cancel invite</button>
     </dialog>
 
+    <dialog id="settings" class="card">
+      <h2 data-i18n="settings">Settings</h2>
+      <fieldset>
+        <legend data-i18n="style">Style</legend>
+        <div class="segments">
+          <label><input type="radio" name="style-set" value="classic" /><span data-i18n="classic">Classic</span></label>
+          <label><input type="radio" name="style-set" value="magic" /><span data-i18n="magic">Witchcraft</span></label>
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend data-i18n="language">Language</legend>
+        <div class="segments">
+          <label><input type="radio" name="lang-set" value="en" /><span lang="en">English</span></label>
+          <label><input type="radio" name="lang-set" value="pt" /><span lang="pt-BR">Português</span></label>
+        </div>
+      </fieldset>
+      <label class="switch"><span><b data-i18n="sound">Sound</b></span><input type="checkbox" role="switch" id="set-sound" /></label>
+      <label class="switch" id="vibration-row"><span><b data-i18n="vibration">Vibration</b></span><input type="checkbox" role="switch" id="set-vibration" /></label>
+      <label class="switch" id="tips-row"><span><b data-i18n="tips">Danger tips</b><small id="tips-note"></small></span><input type="checkbox" role="switch" id="set-tips" /></label>
+      <button class="solid" id="settings-done" data-i18n="done">Done</button>
+      <p class="version" id="settings-version"></p>
+    </dialog>
+
     <dialog id="promotion" class="card">
       <h2 data-i18n="promote">Promote your pawn</h2>
       <div class="promote" id="promote-choices"></div>
@@ -114,6 +170,7 @@
       <button class="text" id="result-menu" data-i18n="toMenu">Back to menu</button>
     </dialog>
 
+    <div id="turn-flash" aria-hidden="true" hidden></div>
     <div id="toast" role="status" hidden></div>
     <noscript>Gambit needs JavaScript to draw the board.</noscript>
     <script type="module" src="/src/main.ts"></script>

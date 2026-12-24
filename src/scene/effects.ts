@@ -101,10 +101,84 @@ class ShardPool {
 
 const spread = (amount: number): number => (Math.random() * 2 - 1) * amount;
 
+const SPARKS = 420;
+
+/** Glowing points that drift, slow down and fade. */
+class SparkPool {
+  private readonly points: Points;
+  private readonly position = new BufferAttribute(new Float32Array(SPARKS * 3).fill(-99), 3);
+  private readonly tint = new BufferAttribute(new Float32Array(SPARKS * 3), 3);
+  private readonly velocity = Array.from({ length: SPARKS }, () => new Vector3());
+  private readonly color = Array.from({ length: SPARKS }, () => new Color());
+  private readonly age = new Float32Array(SPARKS).fill(1);
+  private readonly life = new Float32Array(SPARKS).fill(1);
+  private next = 0;
+  active = 0;
+
+  constructor(scene: Scene) {
+    const geometry = new BufferGeometry();
+    geometry.setAttribute('position', this.position);
+    geometry.setAttribute('color', this.tint);
+    this.points = new Points(
+      geometry,
+      new PointsMaterial({
+        map: glow(64),
+        size: 0.24,
+        vertexColors: true,
+        transparent: true,
+        depthWrite: false,
+        blending: AdditiveBlending,
+        toneMapped: false,
+      }),
+    );
+    this.points.frustumCulled = false;
+    this.points.visible = false;
+    scene.add(this.points);
+  }
+
+  emit(at: Vector3, velocity: Vector3, color: ColorRepresentation, life: number): void {
+    const i = this.next;
+    this.next = (i + 1) % SPARKS;
+    this.position.setXYZ(i, at.x, at.y, at.z);
+    this.velocity[i].copy(velocity);
+    this.color[i].set(color);
+    this.age[i] = 0;
+    this.life[i] = life;
+    this.points.visible = true;
+    this.active++;
+  }
+
+  step(dt: number): void {
+    if (!this.points.visible) return;
+    let alive = 0;
+    for (let i = 0; i < SPARKS; i++) {
+      if (this.age[i] >= this.life[i]) continue;
+      this.age[i] += dt;
+      const v = this.velocity[i].multiplyScalar(Math.max(0, 1 - 2.6 * dt));
+      v.y += 0.35 * dt;
+      this.position.setXYZ(
+        i,
+        this.position.getX(i) + v.x * dt,
+        this.position.getY(i) + v.y * dt,
+        this.position.getZ(i) + v.z * dt,
+      );
+      // Additive light fades out by turning black.
+      const left = Math.max(0, 1 - this.age[i] / this.life[i]);
+      const { r, g, b } = this.color[i];
+      this.tint.setXYZ(i, r * left, g * left, b * left);
+      if (left > 0) alive++;
+    }
+    this.active = alive;
+    this.position.needsUpdate = this.tint.needsUpdate = true;
+    if (!alive) this.points.visible = false;
+  }
+}
+
 /** Shattering pieces, victory confetti and drifting dust. */
 export class Effects {
   private readonly chips: ShardPool;
   private readonly confetti: ShardPool;
+  private readonly sparks: SparkPool;
   private readonly dust: Points;
   private readonly dustSpeed: Float32Array;
   private time = 0;
@@ -123,6 +197,8 @@ export class Effects {
       260,
     );
     this.confetti = new ShardPool(scene, paper, 2.4, 1.1);
+
+    this.sparks = new SparkPool(scene);
 
     const count = 90;
     const positions = new Float32Array(count * 3);
@@ -151,7 +227,7 @@ export class Effects {
 
   /** True while shards or confetti are in flight. */
   get busy(): boolean {
-    return this.chips.active > 0 || this.confetti.active > 0;
+    return this.chips.active > 0 || this.confetti.active > 0 || this.sparks.active > 0;
   }
 
   get drifting(): boolean {
@@ -183,6 +259,42 @@ export class Effects {
     }
   }
 
+  /** Scatters a few sparks around a point, such as behind a gliding piece. */
+  trail(at: Vector3, color: ColorRepresentation, amount = 2): void {
+    for (let i = 0; i < amount; i++) {
+      const from = at.clone().add(new Vector3(spread(0.12), spread(0.12), spread(0.12)));
+      this.sparks.emit(from, new Vector3(spread(0.35), spread(0.3), spread(0.35)), i % 3 ? color : 0xffffff, 0.35 + Math.random() * 0.4);
+    }
+  }
+
+  /** One gust of a dragon's fire, from its mouth towards a target. */
+  fire(from: Vector3, to: Vector3): void {
+    const aim = to.clone().sub(from).multiplyScalar(3.4);
+    for (let i = 0; i < 7; i++) {
+      const wide = 0.12 * aim.length();
+      const velocity = aim.clone().add(new Vector3(spread(wide), spread(wide), spread(wide)));
+      this.sparks.emit(from, velocity, [0xff5a14, 0xff9a2e, 0xffd36a][i % 3], 0.3 + Math.random() * 0.3);
+    }
+  }
+
+  /** A piece dissolving into light. */
+  burst(at: Vector3, height: number, color: ColorRepresentation): void {
+    for (let i = 0; i < 110; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 0.8 + Math.random() * 2.6;
+      const from = new Vector3(at.x + spread(0.18), at.y + Math.random() * height, at.z + spread(0.18));
+      const velocity = new Vector3(Math.cos(angle) * speed, spread(0.8) + 1.1, Math.sin(angle) * speed);
+      this.sparks.emit(from, velocity, i % 4 ? color : 0xffffff, 0.5 + Math.random() * 0.9);
+    }
+  }
+
+  /** Changes the drifting dust: warm motes, or violet fireflies. */
+  setDustColor(color: ColorRepresentation, size: number): void {
+    const material = this.dust.material as PointsMaterial;
+    material.color.set(color);
+    material.size = size;
+  }
+
   /** Brass and ivory confetti raining over the board. */
   celebrate(): void {
     const palette = [0xe5b25a, 0xf0e2c6, 0x4f9c7c, 0xc98a3c].map((hex) => new Color(hex));
@@ -206,6 +318,7 @@ export class Effects {
     this.time += dt;
     this.chips.step(dt);
     this.confetti.step(dt);
+    this.sparks.step(dt);
     if (!this.dust.visible) return;
     const position = this.dust.geometry.attributes.position as BufferAttribute;
     for (let i = 0; i < position.count; i++) {

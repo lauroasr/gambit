@@ -12,10 +12,11 @@ import {
   TubeGeometry,
   Vector3,
 } from 'three';
-import type { Square } from 'chess.js';
+import type { Color, Square } from 'chess.js';
 import type { Target } from '../game/match';
 import { type Animator, easeBack } from './animator';
 import { squarePosition } from './board';
+import type { Style } from './style';
 import { glow } from './textures';
 
 const GOLD = 0xffcf6b;
@@ -32,6 +33,8 @@ export class Markers {
   private readonly selected: Mesh;
   private readonly check: Mesh;
   private readonly last: [Mesh, Mesh];
+  /** A lit bar along the edge of the board, on the side that has to move. */
+  private readonly turn = new Group();
   private readonly animator: Animator;
   private readonly glowMap = glow(128);
 
@@ -40,6 +43,7 @@ export class Markers {
   private readonly ring = new RingGeometry(0.37, 0.46, 48).rotateX(-Math.PI / 2);
   private readonly plate = new PlaneGeometry(0.965, 0.965).rotateX(-Math.PI / 2);
   private readonly halo = new PlaneGeometry(1.5, 1.5).rotateX(-Math.PI / 2);
+  private readonly bar = new PlaneGeometry(0.36, 0.07).rotateX(-Math.PI / 2);
 
   constructor(scene: Scene, animator: Animator) {
     this.animator = animator;
@@ -50,7 +54,12 @@ export class Markers {
       mesh.visible = false;
       scene.add(mesh);
     }
-    scene.add(this.targets, this.hint);
+    const light = new Mesh(new PlaneGeometry(8.3, 0.07).rotateX(-Math.PI / 2), flat(GOLD, 1));
+    const shine = new Mesh(new PlaneGeometry(11, 1.5).rotateX(-Math.PI / 2), this.glowing(GOLD, 0.8));
+    shine.position.y = 0.002;
+    this.turn.add(light, shine);
+    this.turn.visible = false;
+    scene.add(this.targets, this.hint, this.turn);
   }
 
   private glowing(color: number, opacity: number): MeshBasicMaterial {
@@ -64,12 +73,24 @@ export class Markers {
     return this.check.visible;
   }
 
-  /** Reveals targets outward from the piece, nearest first. */
-  showTargets(from: Square, targets: readonly Target[]): void {
+  /** Colours the last move so that it stands out on either board. */
+  setStyle(style: Style): void {
+    for (const mesh of this.last) (mesh.material as MeshBasicMaterial).color.setHex(style === 'magic' ? 0x7fe6ff : GOLD);
+  }
+
+  /** Lights the edge nearest to the side whose turn it is. */
+  setTurn(color: Color | null): void {
+    this.turn.visible = color !== null;
+    this.turn.position.set(0, 0.004, color === 'w' ? 4.44 : -4.44);
+  }
+
+  /** Reveals targets outward from the piece, nearest first, and crosses out guarded squares. */
+  showTargets(from: Square, targets: readonly Target[], guarded: readonly Square[]): void {
     this.clearTargets();
     const origin = squarePosition(from);
     this.selected.position.copy(origin).setY(0.012);
     this.selected.visible = true;
+    for (const square of guarded) this.reveal(this.cross(), origin, squarePosition(square));
     for (const target of targets) {
       const at = squarePosition(target.to);
       const capture = target.kind === 'capture';
@@ -80,12 +101,28 @@ export class Markers {
       halo.scale.setScalar(capture ? 1 : 0.6);
       mark.add(halo, new Mesh(shape, flat(color, 0.95)));
       if (capture && target.risky) mark.add(this.cornerWarning());
-      mark.position.copy(at).setY(0.016);
-      mark.scale.setScalar(0.001);
-      this.targets.add(mark);
-      const delay = origin.distanceTo(at) * 0.035;
-      void this.animator.run(0.24, (t) => mark.scale.setScalar(Math.max(0.001, t)), easeBack, delay);
+      this.reveal(mark, origin, at);
     }
+  }
+
+  /** Pops a mark up on its square, later the farther it is from the piece. */
+  private reveal(mark: Group, origin: Vector3, at: Vector3): void {
+    mark.position.copy(at).setY(0.016);
+    mark.scale.setScalar(0.001);
+    this.targets.add(mark);
+    const delay = origin.distanceTo(at) * 0.035;
+    void this.animator.run(0.24, (t) => mark.scale.setScalar(Math.max(0.001, t)), easeBack, delay);
+  }
+
+  /** A square the king may not enter. */
+  private cross(): Group {
+    const mark = new Group();
+    for (const angle of [Math.PI / 4, -Math.PI / 4]) {
+      const bar = new Mesh(this.bar, flat(RED, 0.95));
+      bar.rotation.y = angle;
+      mark.add(bar);
+    }
+    return mark;
   }
 
   /** Small triangle beside a capture ring when the capture loses material. */
@@ -153,6 +190,7 @@ export class Markers {
   step(time: number): void {
     const pulse = 0.5 + 0.5 * Math.sin(time * 4.5);
     (this.selected.material as MeshBasicMaterial).opacity = 0.7 + 0.3 * pulse;
+    ((this.turn.children[1] as Mesh).material as MeshBasicMaterial).opacity = 0.45 + 0.45 * pulse;
     this.check.scale.setScalar(1.05 + 0.25 * pulse);
     (this.check.material as MeshBasicMaterial).opacity = 0.75 + 0.25 * pulse;
   }

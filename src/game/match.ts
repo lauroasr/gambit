@@ -29,9 +29,15 @@ export interface Played {
   rook?: { from: Square; to: Square };
 }
 
+/** A square beside the king that it may not enter, and a piece that guards it. */
+export interface Guarded {
+  square: Square;
+  by: { type: PieceSymbol; square: Square };
+}
+
 export type Outcome =
   | { kind: 'playing'; check: boolean }
-  | { kind: 'won'; winner: Color; reason: 'checkmate' | 'resignation' }
+  | { kind: 'won'; winner: Color; reason: 'checkmate' | 'resignation' | 'time' }
   | { kind: 'draw'; reason: DrawReason };
 
 export const other = (color: Color): Color => (color === 'w' ? 'b' : 'w');
@@ -62,6 +68,9 @@ export class Match {
   private readonly chess = new Chess();
   private readonly played: Played[] = [];
   private resigned: Color | null = null;
+  private expired: Color | null = null;
+  /** The outcome of the position on the board, until something changes it. */
+  private known: Outcome | null = null;
 
   /** Rebuilds a game from stored moves. Throws if any of them is illegal. */
   static from(moves: readonly string[]): Match {
@@ -99,23 +108,40 @@ export class Match {
     if (this.outcome().kind !== 'playing') throw new Error('The game is over');
     const move = this.chess.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] });
     const played = toPlayed(move);
+    this.known = null;
     this.played.push(played);
     return played;
   }
 
   undo(): Played | undefined {
-    this.resigned = null;
+    this.resigned = this.expired = this.known = null;
     this.chess.undo();
     return this.played.pop();
   }
 
   resign(color: Color): void {
     this.resigned = color;
+    this.known = null;
+  }
+
+  /** Ends the game because a side used up its time. */
+  expire(color: Color): void {
+    this.expired = color;
+    this.known = null;
   }
 
   outcome(): Outcome {
+    return (this.known ??= this.judge());
+  }
+
+  private judge(): Outcome {
     if (this.chess.isCheckmate()) return { kind: 'won', winner: other(this.turn), reason: 'checkmate' };
     if (this.resigned) return { kind: 'won', winner: other(this.resigned), reason: 'resignation' };
+    if (this.expired) {
+      const winner = other(this.expired);
+      const bare = this.pieces().every((piece) => piece.color !== winner || piece.type === 'k');
+      return bare ? { kind: 'draw', reason: 'time' } : { kind: 'won', winner, reason: 'time' };
+    }
     if (this.chess.isStalemate()) return { kind: 'draw', reason: 'stalemate' };
     if (this.chess.isInsufficientMaterial()) return { kind: 'draw', reason: 'material' };
     if (this.chess.isThreefoldRepetition()) return { kind: 'draw', reason: 'repetition' };
@@ -152,6 +178,28 @@ export class Match {
       });
     }
     return [...byTo.values()];
+  }
+
+  /**
+   * Squares the king could step to if they were not attacked. The king itself
+   * is lifted off first, because it cannot hide behind the square it leaves.
+   */
+  guarded(square: Square): Guarded[] {
+    const king = this.pieceAt(square);
+    if (king?.type !== 'k' || king.color !== this.turn) return [];
+    const board = new Chess(this.chess.fen());
+    board.remove(square);
+    const file = square.charCodeAt(0);
+    const rank = Number(square[1]);
+    const found: Guarded[] = [];
+    for (const [df, dr] of [[-1, -1], [-1, 0], [-1, 1], [0, -1], [0, 1], [1, -1], [1, 0], [1, 1]]) {
+      const to = (String.fromCharCode(file + df) + String(rank + dr)) as Square;
+      if (!/^[a-h][1-8]$/.test(to) || this.pieceAt(to)?.color === king.color) continue;
+      const by = board.attackers(to, other(king.color)).at(0);
+      const type = by && this.pieceAt(by)?.type;
+      if (by && type) found.push({ square: to, by: { type, square: by } });
+    }
+    return found;
   }
 
   /** Says what a selected piece can do, or why it cannot move. */

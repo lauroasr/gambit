@@ -3,63 +3,28 @@ import {
   type BufferGeometry,
   CatmullRomCurve3,
   ConeGeometry,
+  DoubleSide,
   ExtrudeGeometry,
   Group,
   LatheGeometry,
   MathUtils,
   Mesh,
+  MeshBasicMaterial,
   MeshPhysicalMaterial,
   MeshStandardMaterial,
-  Path,
+  type Path,
   Shape,
   SphereGeometry,
-  TorusGeometry,
   TubeGeometry,
   Vector3,
 } from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
-import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
-
-interface PieceShape {
-  body: BufferGeometry;
-  trim: BufferGeometry;
-}
+import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
+import { ENCHANTED } from './enchanted';
+import { type PieceShape, band, foot, join, lathe } from './shapes';
+import type { Style } from './style';
 
 export const PIECE_HEIGHT: Record<PieceSymbol, number> = { p: 0.92, n: 1.26, b: 1.38, r: 1.08, q: 1.62, k: 1.86 };
-
-const SEGMENTS = 32;
-
-/** Joins parts into one mesh that shares vertices, which keeps phones fast. */
-function join(parts: BufferGeometry[]): BufferGeometry {
-  const plain = parts.map((part) => {
-    const copy = part.index ? part.toNonIndexed() : part;
-    // Pieces have no texture, and seams in unused UVs would block sharing.
-    copy.deleteAttribute('uv');
-    return copy;
-  });
-  return mergeVertices(mergeGeometries(plain), 1e-4);
-}
-
-function lathe(path: Path, segments = SEGMENTS): LatheGeometry {
-  return new LatheGeometry(path.getPoints(8), segments);
-}
-
-/** The stepped foot every piece shares, ending at (`r` * 0.62, 0.3). */
-function foot(r: number): Path {
-  const path = new Path();
-  path.moveTo(0.001, 0);
-  path.lineTo(r * 0.97, 0);
-  path.quadraticCurveTo(r * 1.02, 0.02, r, 0.06);
-  path.quadraticCurveTo(r * 1.0, 0.13, r * 0.88, 0.14);
-  path.lineTo(r * 0.86, 0.17);
-  path.quadraticCurveTo(r * 0.84, 0.25, r * 0.62, 0.3);
-  return path;
-}
-
-/** Brass band around the foot. */
-function band(r: number, y: number, tube: number): BufferGeometry {
-  return new TorusGeometry(r, tube, 6, SEGMENTS).rotateX(Math.PI / 2).translate(0, y, 0);
-}
 
 function pawn(): PieceShape {
   const r = 0.29;
@@ -253,26 +218,41 @@ function knight(): PieceShape {
   return { body: join([stand, ...lift]), trim: join([band(r * 0.88, 0.155, 0.018), ...eyes]) };
 }
 
-const BUILDERS: Record<PieceSymbol, () => PieceShape> = { p: pawn, r: rook, n: knight, b: bishop, q: queen, k: king };
-const cache = new Map<PieceSymbol, PieceShape>();
+const CLASSIC: Record<PieceSymbol, () => PieceShape> = { p: pawn, r: rook, n: knight, b: bishop, q: queen, k: king };
+const BUILDERS: Record<Style, Record<PieceSymbol, () => PieceShape>> = { classic: CLASSIC, magic: ENCHANTED };
+const cache = new Map<string, PieceShape>();
 
-function shapeOf(type: PieceSymbol): PieceShape {
-  let shape = cache.get(type);
-  if (!shape) cache.set(type, (shape = BUILDERS[type]()));
+function shapeOf(type: PieceSymbol, style: Style): PieceShape {
+  const key = style + type;
+  let shape = cache.get(key);
+  if (!shape) cache.set(key, (shape = BUILDERS[style][type]()));
   return shape;
 }
 
-const IVORY = { color: 0xf0e2c6, roughness: 0.3, clearcoat: 0.7, clearcoatRoughness: 0.22 };
-const EBONY = { color: 0x1b1a1d, roughness: 0.26, clearcoat: 1, clearcoatRoughness: 0.12 };
-export const CHIP_COLOR: Record<Color, number> = { w: 0xf0e2c6, b: 0x2a282c };
+type Look = ConstructorParameters<typeof MeshPhysicalMaterial>[0];
+const BODY: Record<Style, Record<Color, Look>> = {
+  classic: {
+    w: { color: 0xe3a52f, metalness: 0.78, roughness: 0.27, clearcoat: 0.5, clearcoatRoughness: 0.2 },
+    b: { color: 0x1b1a1d, roughness: 0.26, clearcoat: 1, clearcoatRoughness: 0.12 },
+  },
+  magic: {
+    w: { color: 0xe6a836, metalness: 0.62, roughness: 0.34, clearcoat: 0.4, clearcoatRoughness: 0.25 },
+    b: { color: 0x2a2140, metalness: 0.25, roughness: 0.3, clearcoat: 1, clearcoatRoughness: 0.14 },
+  },
+};
+/** Chips that fly when a piece breaks. */
+export const CHIP_COLOR: Record<Color, number> = { w: 0xe9b244, b: 0x2a282c };
+/** The colour of each side's magic. */
+export const SPELL_COLOR: Record<Color, number> = { w: 0xffc24d, b: 0x8f6bff };
 
-const brass = new MeshStandardMaterial({
-  color: 0xe0ac55,
-  metalness: 0.88,
-  roughness: 0.27,
-  emissive: 0x5a3508,
-  emissiveIntensity: 0.55,
-});
+const metal = (color: number, emissive: number): MeshStandardMaterial =>
+  new MeshStandardMaterial({ color, metalness: 0.7, roughness: 0.3, emissive, emissiveIntensity: 0.4, side: DoubleSide });
+/** Pearl on gold and silver on black, so the two sides never share a colour. */
+const TRIM: Record<Color, MeshStandardMaterial> = { w: metal(0xfff3dc, 0x5b4a30), b: metal(0xc3ccd6, 0x2b333c) };
+const LIGHT: Record<Color, MeshBasicMaterial> = {
+  w: new MeshBasicMaterial({ color: 0xffe9a8, toneMapped: false }),
+  b: new MeshBasicMaterial({ color: 0xb79cff, toneMapped: false }),
+};
 const ghost = new MeshStandardMaterial({
   color: 0xffd98a,
   transparent: true,
@@ -292,19 +272,33 @@ export class PieceModel extends Group {
   readonly kind: PieceSymbol;
   readonly color: Color;
   private readonly material: MeshPhysicalMaterial;
+  private readonly wings: Mesh[] = [];
 
-  constructor(kind: PieceSymbol, color: Color) {
+  constructor(kind: PieceSymbol, color: Color, style: Style) {
     super();
     this.kind = kind;
     this.color = color;
-    this.material = new MeshPhysicalMaterial(color === 'w' ? IVORY : EBONY);
+    this.material = new MeshPhysicalMaterial(BODY[style][color]);
     if (!clearcoat) this.material.clearcoat = 0;
-    const shape = shapeOf(kind);
-    const body = new Mesh(shape.body, this.material);
-    const trim = new Mesh(shape.trim, brass);
-    body.castShadow = body.receiveShadow = true;
-    trim.castShadow = true;
-    this.add(body, trim);
+    const { body, trim, light, wing } = shapeOf(kind, style);
+    const solid = new Mesh(body, this.material);
+    solid.castShadow = solid.receiveShadow = true;
+    const detail = new Mesh(trim, TRIM[color]);
+    detail.castShadow = true;
+    this.add(solid, detail);
+    if (light) this.add(new Mesh(light, LIGHT[color]));
+    if (wing) {
+      for (const side of [1, -1]) {
+        const mesh = new Mesh(wing.geometry, this.material);
+        mesh.position.copy(wing.at);
+        mesh.position.z *= side;
+        mesh.scale.z = side;
+        mesh.castShadow = true;
+        this.wings.push(mesh);
+        this.add(mesh);
+      }
+      this.flap(0);
+    }
     this.rotation.y = this.restAngle;
   }
 
@@ -312,6 +306,20 @@ export class PieceModel extends Group {
   get restAngle(): number {
     if (this.kind === 'n') return this.color === 'w' ? Math.PI * 0.8 : -Math.PI * 0.2;
     return 0;
+  }
+
+  /** True for a dragon, which flies and breathes fire. */
+  get winged(): boolean {
+    return this.wings.length > 0;
+  }
+
+  /** Sets the wings: 0 is folded up at rest, 1 is spread flat. */
+  flap(spread: number): void {
+    const [right, left] = this.wings;
+    if (!right || !left) return;
+    const angle = -1.0 + spread * 1.15;
+    right.rotation.x = angle;
+    left.rotation.x = -angle;
   }
 
   /** Warms the piece from within; 0 turns it off. */
@@ -326,9 +334,9 @@ export class PieceModel extends Group {
 }
 
 /** See-through copy used to preview where a piece would land. */
-export function ghostOf(kind: PieceSymbol, angle: number): Group {
+export function ghostOf(kind: PieceSymbol, angle: number, style: Style): Group {
   const group = new Group();
-  const shape = shapeOf(kind);
+  const shape = shapeOf(kind, style);
   group.add(new Mesh(shape.body, ghost), new Mesh(shape.trim, ghost));
   group.rotation.y = angle;
   return group;

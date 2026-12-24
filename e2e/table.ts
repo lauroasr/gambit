@@ -32,6 +32,12 @@ export class Table {
     await this.page.mouse.click(point.x, point.y);
   }
 
+  /** Starts a game for two on this device, from the menu. */
+  async startLocal(): Promise<void> {
+    await this.page.locator('#go-local').click();
+    await this.page.locator('#start-local').click();
+  }
+
   moves(): Promise<string[]> {
     return this.page.evaluate(() => (window as unknown as GambitWindow).gambit.match.current.moves);
   }

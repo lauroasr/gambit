@@ -47,11 +47,12 @@ test('two players on one device reach checkmate and can play again', async ({ pa
   const table = new Table(page);
   await page.goto('./');
   await page.getByRole('button', { name: /Share this device/ }).click();
+  await page.locator('#menu-local').getByRole('button', { name: 'Start game' }).click();
   for (const [from, to] of [['e2', 'e4'], ['e7', 'e5'], ['d1', 'h5'], ['b8', 'c6'], ['f1', 'c4'], ['g8', 'f6'], ['h5', 'f7']]) {
     await table.play(from, to);
   }
   const result = page.locator('#result');
-  await expect(result).toContainText('White wins');
+  await expect(result).toContainText('Gold wins');
   await expect(result).toContainText('Checkmate');
   await page.getByRole('button', { name: 'Play again' }).click();
   await table.expectMoves(0);
@@ -97,12 +98,13 @@ test('switches to Portuguese, remembers it, and explains in it', async ({ page }
   await expect(page.locator('html')).toHaveAttribute('lang', 'pt-BR');
   await page.reload();
   await page.getByRole('button', { name: /Jogar neste aparelho/ }).click();
-  await expect(page.locator('#caption')).toContainText('Vez das brancas');
+  await page.locator('#start-local').click();
+  await expect(page.locator('#caption')).toContainText('Vez das douradas');
   await table.tap('b1');
   await expect(page.locator('#caption')).toContainText('Cavalo');
   await expect(page.locator('#caption')).toContainText('Pode ir');
   await table.play('e2', 'e4');
-  await expect(page.locator('#caption')).toContainText('As brancas moveram o peão para e4.');
+  await expect(page.locator('#caption')).toContainText('As douradas moveram o peão para e4.');
   await expect(page.locator('#resign')).toContainText('Desistir');
   expect(table.errors).toEqual([]);
 });
@@ -119,7 +121,7 @@ test.describe('with full motion', () => {
     await page.getByRole('button', { name: /Continue your game/ }).click();
     await table.play('e4', 'd5');
     await table.ready();
-    await expect(page.locator('#caption')).toContainText('White took a pawn on d5 with the pawn.');
+    await expect(page.locator('#caption')).toContainText('Gold took a pawn on d5 with the pawn.');
     expect(table.errors).toEqual([]);
   });
 });

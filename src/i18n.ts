@@ -2,7 +2,7 @@ import type { Color, PieceSymbol } from 'chess.js';
 import { storage } from './storage';
 
 export type Lang = 'en' | 'pt';
-export type DrawReason = 'stalemate' | 'material' | 'repetition' | 'fifty';
+export type DrawReason = 'stalemate' | 'material' | 'repetition' | 'fifty' | 'time';
 type LevelName = 'easy' | 'medium' | 'hard';
 
 /** What a move achieves, in the order it should be read out. */
@@ -31,10 +31,10 @@ const EN_STATIC = {
   medium: 'Medium',
   hard: 'Hard',
   youPlay: 'You play',
-  white: 'White',
+  white: 'Gold',
   black: 'Black',
   random: 'Random',
-  whiteFirst: 'White moves first. Your friend gets the other side.',
+  whiteFirst: 'Gold moves first. Your friend gets the other side.',
   back: 'Back',
   start: 'Start game',
   createInvite: 'Create invite',
@@ -49,6 +49,20 @@ const EN_STATIC = {
   toMenu: 'Back to menu',
   menu: 'Menu',
   sound: 'Sound',
+  settings: 'Settings',
+  vibration: 'Vibration',
+  on: 'On',
+  off: 'Off',
+  style: 'Style',
+  classic: 'Classic',
+  magic: 'Witchcraft',
+  timeEach: 'Minutes for each player',
+  noLimit: 'No limit',
+  gameTime: 'Game time',
+  tips: 'Danger tips',
+  tipsNote: 'Warn when a move could lose the piece.',
+  tipsOwner: 'Only whoever created the game can change this.',
+  done: 'Done',
   board: 'Chess board',
   qr: 'QR code of the invite link',
 };
@@ -69,10 +83,10 @@ const PT_STATIC: Record<StaticKey, string> = {
   medium: 'Médio',
   hard: 'Difícil',
   youPlay: 'Você joga de',
-  white: 'Brancas',
+  white: 'Douradas',
   black: 'Pretas',
   random: 'Sortear',
-  whiteFirst: 'As brancas começam. Seu amigo fica com a outra cor.',
+  whiteFirst: 'As douradas começam. Seu amigo fica com a outra cor.',
   back: 'Voltar',
   start: 'Começar',
   createInvite: 'Criar convite',
@@ -87,6 +101,20 @@ const PT_STATIC: Record<StaticKey, string> = {
   toMenu: 'Voltar ao menu',
   menu: 'Menu',
   sound: 'Som',
+  settings: 'Ajustes',
+  vibration: 'Vibração',
+  on: 'Ligado',
+  off: 'Desligado',
+  style: 'Estilo',
+  classic: 'Clássico',
+  magic: 'Bruxaria',
+  timeEach: 'Minutos para cada jogador',
+  noLimit: 'Sem limite',
+  gameTime: 'Tempo de partida',
+  tips: 'Avisos de perigo',
+  tipsNote: 'Avisa quando um lance pode perder a peça.',
+  tipsOwner: 'Só quem criou a partida pode mudar isto.',
+  done: 'Pronto',
   board: 'Tabuleiro de xadrez',
   qr: 'QR code do link do convite',
 };
@@ -110,7 +138,16 @@ export interface Messages {
   stuck: Record<Stuck, string>;
   levelNote: Record<LevelName, string>;
   draw: Record<DrawReason, string>;
-  key: { move: string; capture: string; risky: string };
+  key: { move: string; capture: string; risky: string; guarded: string };
+  /** What each piece looks like in the witchcraft style. */
+  magicPiece: Record<PieceSymbol, string>;
+  /** Under the choice of minutes. 0 means no limit. */
+  limitNote: (minutes: number) => string;
+  /** Says why the king may not enter a square. */
+  guardedNote: (by: PieceSymbol, from: string) => { title: string; detail: string };
+  gameLength: (time: string) => string;
+  limitLifted: string;
+
   tools: {
     undo: string;
     hint: string;
@@ -169,6 +206,8 @@ export interface Messages {
   sideWins: (color: Color) => string;
   byMate: string;
   byResignation: string;
+  byTime: string;
+  timeText: (loser: Color) => string;
   mateText: (loser: Color) => string;
   resignedText: (loser: Color) => string;
   joining: string;
@@ -199,7 +238,7 @@ const EN_PIECE: Record<PieceSymbol, string> = {
   q: 'queen',
   k: 'king',
 };
-const EN_COLOR: Record<Color, string> = { w: 'White', b: 'Black' };
+const EN_COLOR: Record<Color, string> = { w: 'Gold', b: 'Black' };
 const enActor = (actor: Actor, color: Color): string =>
   ({ you: 'You', computer: 'Computer', friend: 'Friend', side: EN_COLOR[color] })[actor];
 const enReason = (reason: MoveReason): string => {
@@ -231,7 +270,7 @@ const en: Messages = {
     b: 'Slides diagonally, any distance.',
     r: 'Slides straight, any distance.',
     q: 'Slides in any direction, any distance.',
-    k: 'Moves one square in any direction.',
+    k: 'Moves one square in any direction, but never onto an attacked square.',
   },
   stuck: {
     kingInCheck: 'No safe square. Block the check or take the attacker.',
@@ -250,8 +289,18 @@ const en: Messages = {
     material: 'Not enough pieces left to checkmate.',
     repetition: 'Same position three times.',
     fifty: 'Fifty moves without a capture or pawn move.',
+    time: 'Time ran out, but the other side has only a king left.',
   },
-  key: { move: 'Can move here', capture: 'Can capture', risky: 'You could lose it' },
+  key: { move: 'Can move here', capture: 'Can capture', risky: 'You could lose it', guarded: 'Attacked, not allowed' },
+  magicPiece: { p: 'apprentice', n: 'dragon', b: 'wizard', r: 'enchanted tower', q: 'witch', k: 'sorcerer king' },
+  limitNote: (minutes) =>
+    minutes ? `Whoever uses up ${minutes} minutes loses.` : 'No limit. Time is still counted.',
+  guardedNote: (by, from) => ({
+    title: 'The king cannot go there',
+    detail: `The ${EN_PIECE[by]} on ${from} attacks that square.`,
+  }),
+  gameLength: (time) => `Game time: ${time}.`,
+  limitLifted: 'No time limit: your friend has an older version of Gambit.',
   tools: { undo: 'Undo', hint: 'Hint', top: 'Top view', threeD: '3D view', turn: 'Turn', resign: 'Resign', rematch: 'Rematch' },
   resume: 'Continue your game',
   you: 'You',
@@ -302,6 +351,8 @@ const en: Messages = {
   sideWins: (color) => `${EN_COLOR[color]} wins`,
   byMate: 'By checkmate.',
   byResignation: 'By resignation.',
+  byTime: 'On time.',
+  timeText: (loser) => `${EN_COLOR[loser]} ran out of time.`,
   mateText: (loser) => `Checkmate. ${EN_COLOR[loser]}'s king is attacked and has nowhere to go.`,
   resignedText: (loser) => `${EN_COLOR[loser]} resigned.`,
   joining: 'Joining the game',
@@ -311,7 +362,7 @@ const en: Messages = {
   withCheck: (title) => `${title}: check!`,
   checkNote: 'The king is attacked. It must be made safe now.',
   tapToSee: 'Tap a piece to see where it can go.',
-  whiteStarts: 'White moves first.',
+  whiteStarts: 'Gold moves first.',
   notYours: (piece, owner, mover) => ({
     title: `${EN_COLOR[owner]}'s ${EN_PIECE[piece]}`,
     detail: `Tap a ${EN_COLOR[mover]} piece to move.`,
@@ -343,7 +394,7 @@ const PT_PIECE: Record<PieceSymbol, string> = {
 const isFeminine = (piece: PieceSymbol): boolean => piece === 'r' || piece === 'q';
 const ptThe = (piece: PieceSymbol): string => `${isFeminine(piece) ? 'a' : 'o'} ${PT_PIECE[piece]}`;
 const ptA = (piece: PieceSymbol): string => `${isFeminine(piece) ? 'uma' : 'um'} ${PT_PIECE[piece]}`;
-const PT_COLOR: Record<Color, string> = { w: 'Brancas', b: 'Pretas' };
+const PT_COLOR: Record<Color, string> = { w: 'Douradas', b: 'Pretas' };
 const ptColor = (color: Color): string => PT_COLOR[color].toLowerCase();
 const ptReason = (reason: MoveReason): string => {
   switch (reason.kind) {
@@ -374,7 +425,7 @@ const pt: Messages = {
     b: 'Anda na diagonal, quantas casas quiser.',
     r: 'Anda em linha reta, quantas casas quiser.',
     q: 'Anda em qualquer direção, quantas casas quiser.',
-    k: 'Anda uma casa em qualquer direção.',
+    k: 'Anda uma casa em qualquer direção, menos para uma casa atacada.',
   },
   stuck: {
     kingInCheck: 'Nenhuma casa segura. Bloqueie o xeque ou capture quem ataca.',
@@ -393,8 +444,18 @@ const pt: Messages = {
     material: 'Não sobraram peças suficientes para dar mate.',
     repetition: 'A mesma posição apareceu três vezes.',
     fifty: 'Cinquenta lances sem captura nem lance de peão.',
+    time: 'O tempo acabou, mas o outro lado só tem o rei.',
   },
-  key: { move: 'Pode ir', capture: 'Pode capturar', risky: 'Pode perder a peça' },
+  key: { move: 'Pode ir', capture: 'Pode capturar', risky: 'Pode perder a peça', guarded: 'Atacada, não pode' },
+  magicPiece: { p: 'aprendiz', n: 'dragão', b: 'mago', r: 'torre encantada', q: 'bruxa', k: 'rei feiticeiro' },
+  limitNote: (minutes) =>
+    minutes ? `Quem gastar ${minutes} minutos perde.` : 'Sem limite. O tempo é contado mesmo assim.',
+  guardedNote: (by, from) => ({
+    title: 'O rei não pode ir para lá',
+    detail: `${capital(ptThe(by))} em ${from} ataca essa casa.`,
+  }),
+  gameLength: (time) => `Tempo de partida: ${time}.`,
+  limitLifted: 'Sem limite de tempo: seu amigo está com uma versão antiga do Gambit.',
   tools: { undo: 'Desfazer', hint: 'Dica', top: 'De cima', threeD: 'Em 3D', turn: 'Girar', resign: 'Desistir', rematch: 'Revanche' },
   resume: 'Continuar a partida',
   you: 'Você',
@@ -446,6 +507,8 @@ const pt: Messages = {
   sideWins: (color) => `${PT_COLOR[color]} vencem`,
   byMate: 'Por xeque-mate.',
   byResignation: 'Por desistência.',
+  byTime: 'No tempo.',
+  timeText: (loser) => `O tempo das ${ptColor(loser)} acabou.`,
   mateText: (loser) => `Xeque-mate. O rei das ${ptColor(loser)} está atacado e não tem para onde ir.`,
   resignedText: (loser) => `As ${ptColor(loser)} desistiram.`,
   joining: 'Entrando na partida',
@@ -461,7 +524,7 @@ const pt: Messages = {
   withCheck: (title) => `${title}: xeque!`,
   checkNote: 'O rei está atacado. É preciso protegê-lo agora.',
   tapToSee: 'Toque em uma peça para ver aonde ela pode ir.',
-  whiteStarts: 'As brancas começam.',
+  whiteStarts: 'As douradas começam.',
   notYours: (piece, owner, mover) => ({
     title: `${capital(PT_PIECE[piece])} das ${ptColor(owner)}`,
     detail: `Toque em uma peça das ${ptColor(mover)} para jogar.`,

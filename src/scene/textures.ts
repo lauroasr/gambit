@@ -94,6 +94,49 @@ export function glow(size = 128, inner = 0): Texture {
   return new CanvasTexture(canvas);
 }
 
+/** A magic circle: rings, two crossed triangles and invented runes. */
+export function runes(size = 1024): Texture {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext('2d') as CanvasRenderingContext2D;
+  const random = seeded(5);
+  const half = size / 2;
+  ctx.translate(half, half);
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = size / 300;
+  for (const r of [0.97, 0.94, 0.82, 0.8]) {
+    ctx.beginPath();
+    ctx.arc(0, 0, half * r, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  for (const turn of [0, Math.PI]) {
+    ctx.beginPath();
+    for (let i = 0; i < 3; i++) {
+      const a = turn + (i / 3) * Math.PI * 2;
+      ctx.lineTo(Math.cos(a) * half * 0.8, Math.sin(a) * half * 0.8);
+    }
+    ctx.closePath();
+    ctx.stroke();
+  }
+  const unit = half * 0.032;
+  for (let i = 0; i < 44; i++) {
+    ctx.save();
+    ctx.rotate((i / 44) * Math.PI * 2);
+    ctx.translate(0, -half * 0.88);
+    ctx.beginPath();
+    ctx.moveTo(0, -unit);
+    ctx.lineTo(0, unit);
+    for (let stroke = 0; stroke < 3; stroke++) {
+      const y = (random() * 2 - 1) * unit;
+      ctx.moveTo(0, y);
+      ctx.lineTo((random() < 0.5 ? -1 : 1) * unit * 0.7, y + (random() - 0.5) * unit * 1.4);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+  return new CanvasTexture(canvas);
+}
+
 /** File letters and rank numbers for the frame, drawn once for each side. */
 export function coordinates(span: number, inset: number, color: string, size = 2048): Texture {
   const canvas = document.createElement('canvas');

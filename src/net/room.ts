@@ -1,6 +1,20 @@
 import type { Color } from 'chess.js';
 import { storage } from '../storage';
-import { type RoomState, createState, merge, myColor, parseSnapshot, reseat, startRematch, toSnapshot } from './protocol';
+import type { Rules } from '../game/clock';
+import {
+  type RoomState,
+  addMove,
+  createState,
+  deliver,
+  merge,
+  myColor,
+  parseSnapshot,
+  reseat,
+  restoreState,
+  startRematch,
+  stop,
+  toSnapshot,
+} from './protocol';
 import { Relay } from './relay';
 import { type RoomKeys, createSecret, deriveKeys, open, seal } from './secret';
 
@@ -10,6 +24,8 @@ const FAILING_AFTER_MS = 8000;
 const SLEPT_AFTER_MS = 10_000;
 const VACANT_AFTER_MS = 20_000;
 const CATCH_UP_MS = 5000;
+/** How long to wait for a friend who is gone, or whose move may be on its way, before claiming a win on time. */
+export const CLAIM_AFTER_MS = 10_000;
 const storageKey = (secret: string): string => `gambit.room.${secret}`;
 
 export interface Presence {
@@ -49,8 +65,8 @@ export class Room {
     this.catchUpUntil = reopened ? Infinity : 0;
   }
 
-  static create(hostColor: Color): Room {
-    return new Room(createSecret(), createState(crypto.randomUUID(), 'host', hostColor), false);
+  static create(hostColor: Color, rules: Rules): Room {
+    return new Room(createSecret(), createState(crypto.randomUUID(), 'host', hostColor, rules), false);
   }
 
   /** Opens an invite. Returns to the same seat if this device already has one. */
@@ -58,7 +74,7 @@ export class Room {
     const fresh = createState(crypto.randomUUID(), 'guest', 'w');
     const saved = storage.get(storageKey(secret));
     if (!saved) return new Room(secret, fresh, false);
-    return new Room(secret, { ...fresh, ...(JSON.parse(saved) as RoomState) }, true);
+    return new Room(secret, restoreState(fresh, JSON.parse(saved) as Partial<RoomState>), true);
   }
 
   get link(): string {
@@ -67,6 +83,11 @@ export class Room {
 
   get color(): Color | null {
     return myColor(this.state);
+  }
+
+  /** True once connected for long enough to have heard of any move the friend made. */
+  get upToDate(): boolean {
+    return this.relay.connected && Date.now() - this.listeningSince > CLAIM_AFTER_MS;
   }
 
   async start(): Promise<void> {
@@ -85,7 +106,9 @@ export class Room {
       if (!connected) this.listeningSince = Infinity;
       else if (this.listeningSince === Infinity) this.listeningSince = Date.now();
       this.updatePresence(connected);
-      if (connected) void this.publish();
+      if (!connected) return;
+      if (this.state.unsent) this.commit(deliver(this.state));
+      else void this.publish();
     };
     this.relay.onMessage = ({ topic, payload, retained }) => void this.receive(topic, payload, retained);
     const { topic } = this.keys;
@@ -94,12 +117,22 @@ export class Room {
 
   /** Records a move already accepted by the rules. */
   move(uci: string): void {
-    this.commit({ ...this.state, moves: [...this.state.moves, uci] });
+    this.commit(addMove(this.state, uci, Date.now(), !this.keys || !this.relay.connected));
   }
 
   /** Gives up, unless the other player already did. */
   resign(): void {
-    if (this.color && !this.state.resigned) this.commit({ ...this.state, resigned: this.color });
+    if (this.color && !this.state.resigned) this.commit(stop(this.state, 'resigned', this.color));
+  }
+
+  /** Records that a side's time is up: our own, or the friend's while they are gone. */
+  expire(color: Color): void {
+    if (this.color && !this.state.expired) this.commit(stop(this.state, 'expired', color));
+  }
+
+  /** Turns the danger tips on or off for both players. Host only. */
+  setTips(tips: boolean): void {
+    if (this.state.role === 'host') this.commit({ ...this.state, tips });
   }
 
   requestRematch(): void {
@@ -144,10 +177,18 @@ export class Room {
   /** Follows moves made in another tab that holds the same seat. */
   private readonly onStorage = (event: StorageEvent): void => {
     if (event.key !== storageKey(this.secret) || !event.newValue) return;
-    const theirs = JSON.parse(event.newValue) as RoomState;
-    const { game, moves, resigned } = this.state;
+    const theirs = restoreState(this.state, JSON.parse(event.newValue) as Partial<RoomState>);
+    const { game, moves, resigned, expired } = this.state;
     const newer = theirs.game > game || (theirs.game === game && theirs.moves.length > moves.length);
-    if (!newer && !(theirs.game === game && theirs.resigned && !resigned)) return;
+    const ended = theirs.game === game && ((theirs.resigned && !resigned) || (theirs.expired && !expired));
+    if (!newer && !ended) {
+      // Rules may change without a move. Both tabs publish, so they have to agree.
+      const { tips, limit } = theirs;
+      if (theirs.game !== game || (tips === this.state.tips && limit === this.state.limit)) return;
+      this.state = { ...this.state, tips, limit };
+      this.onState(this.state);
+      return;
+    }
     this.state = theirs;
     this.onState(theirs);
   };
