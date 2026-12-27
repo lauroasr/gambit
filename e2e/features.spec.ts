@@ -183,6 +183,25 @@ test('shows its version', async ({ page }) => {
   await expect(page.locator('#version')).toHaveText(`Gambit v${pkg.version}`);
 });
 
+test('a setup taller than the phone scrolls, wherever the finger lands', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 600 });
+  await page.goto('./');
+  await page.locator('#go-online').click();
+  const start = page.locator('#start-online');
+  await expect(start).not.toBeInViewport();
+  // On the title, outside the panel. Chromium scrolls from the panel even when iPhones do not.
+  const touch = await page.context().newCDPSession(page);
+  const x = 100;
+  await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y: 130 }] });
+  for (let y = 120; y >= 0; y -= 10) {
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y }] });
+  }
+  await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await expect.poll(() => page.locator('#menu').evaluate((menu) => menu.scrollTop)).toBeGreaterThan(50);
+  await start.scrollIntoViewIfNeeded();
+  await expect(start).toBeInViewport({ ratio: 1 });
+});
+
 const seat = async (browser: Browser, url: string): Promise<Table> => {
   const table = new Table(await (await browser.newContext()).newPage());
   await table.page.goto(url);
