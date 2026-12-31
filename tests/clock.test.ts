@@ -25,10 +25,10 @@ const LIMIT = 60_000;
 const opening = (limit = LIMIT, turnLimit = 0): [RoomState, RoomState] => {
   let host = createState('H', 'host', 'w', { limit, turnLimit, tips: true }, 0);
   let guest = createState('G', 'guest', 'w', undefined, 0);
-  host = merge(host, toSnapshot(guest, 0), false, 0);
-  guest = merge(guest, toSnapshot(host, 0), false, 0);
+  host = merge(host, toSnapshot(guest, 0), 0);
+  guest = merge(guest, toSnapshot(host, 0), 0);
   host = addMove(host, 'e2e4', 1000);
-  guest = merge(guest, toSnapshot(host, 1000), false, 1000);
+  guest = merge(guest, toSnapshot(host, 1000), 1000);
   return [host, guest];
 };
 
@@ -77,7 +77,7 @@ describe('online clocks', () => {
     expect(turnMs(guest, 5000)).toBe(4000);
     guest = addMove(guest, 'e7e5', 11_000);
     expect(guest.times).toEqual([0, 10_000]);
-    host = merge(host, toSnapshot(guest, 11_000), false, 12_000);
+    host = merge(host, toSnapshot(guest, 11_000), 12_000);
     expect(host.times).toEqual([0, 10_000]);
     // The message was a second late, but no longer than one can tell.
     expect(turnMs(host, 13_000)).toBeLessThanOrEqual(2000);
@@ -90,19 +90,19 @@ describe('online clocks', () => {
   it('catches up after a phone slept, but never past its own last move', () => {
     const [host, guest] = opening();
     const asleep = { ...guest, turnAt: 40_000 };
-    expect(turnMs(merge(asleep, toSnapshot(host, 41_000), false, 41_000), 41_000)).toBe(40_000);
+    expect(turnMs(merge(asleep, toSnapshot(host, 41_000), 41_000), 41_000)).toBe(40_000);
     const forged = { ...toSnapshot(host, 5000), turnMs: 9_000_000 };
-    expect(overrun(merge(guest, forged, false, 5000), 5000)).toBeLessThan(0);
+    expect(overrun(merge(guest, forged, 5000), 5000)).toBeLessThan(0);
   });
 
   it('does not charge the friend for a move that could not be sent', () => {
     let [host, guest] = opening();
     guest = addMove(guest, 'e7e5', 2000);
-    host = merge(host, toSnapshot(guest, 2000), false, 2000);
+    host = merge(host, toSnapshot(guest, 2000), 2000);
     // The host moves in a tunnel, and comes out two minutes later.
     host = addMove(host, 'g1f3', 3000, true);
     host = deliver(host, 123_000);
-    guest = merge(guest, toSnapshot(host, 123_500), false, 123_500);
+    guest = merge(guest, toSnapshot(host, 123_500), 123_500);
     expect(guest.moves).toHaveLength(3);
     expect(turnMs(guest, 123_500)).toBeLessThan(1000);
     expect(deliver(host, 200_000)).toBe(host);
@@ -111,33 +111,33 @@ describe('online clocks', () => {
   it('keeps the clock of a watcher whose host sends none', () => {
     const host = addMove(createState('H', 'host', 'w', undefined, 0), 'e2e4', 0);
     const old = { ...toSnapshot({ ...host, guest: 'G' }, 0), times: null, turnMs: 0 };
-    const watching = merge(createState('T', 'guest', 'w', undefined, 0), old, false, 1000);
-    expect(merge(watching, old, false, 9000)).toBe(watching);
+    const watching = merge(createState('T', 'guest', 'w', undefined, 0), old, 1000);
+    expect(merge(watching, old, 9000)).toBe(watching);
   });
 
   it('stays quiet while both clocks agree', () => {
     const [host, guest] = opening();
-    expect(merge(guest, toSnapshot(host, 9000), false, 9300)).toBe(guest);
+    expect(merge(guest, toSnapshot(host, 9000), 9300)).toBe(guest);
   });
 
   it('accepts a loss on time from the loser, or from us only if our clock agrees', () => {
     const [host, guest] = opening();
     const lost = stop(guest, 'expired', 'b', 61_000);
-    expect(merge(host, toSnapshot(lost, 61_000), false, 61_100).expired).toBe('b');
+    expect(merge(host, toSnapshot(lost, 61_000), 61_100).expired).toBe('b');
     const claim = stop(host, 'expired', 'b', 20_000);
-    expect(merge(guest, toSnapshot(claim, 20_000), false, 20_000).expired).toBeNull();
+    expect(merge(guest, toSnapshot(claim, 20_000), 20_000).expired).toBeNull();
     const fair = stop(host, 'expired', 'b', 72_000);
-    expect(merge(guest, toSnapshot(fair, 72_000), false, 72_000).expired).toBe('b');
+    expect(merge(guest, toSnapshot(fair, 72_000), 72_000).expired).toBe('b');
   });
 
   it('takes back a claim when a move made in time arrives late', () => {
     const [host, guest] = opening();
     const claim = { ...stop(host, 'expired', 'b', 75_000), rematch: true };
     const moved = addMove(guest, 'e7e5', 30_000);
-    const next = merge(claim, toSnapshot(moved, 76_000), false, 76_000);
+    const next = merge(claim, toSnapshot(moved, 76_000), 76_000);
     expect(next).toMatchObject({ expired: null, stoppedAt: null, rematch: false, moves: ['e2e4', 'e7e5'] });
     const late = addMove(guest, 'e7e5', 70_000);
-    expect(merge(claim, toSnapshot(late, 76_000), false, 76_000).expired).toBe('b');
+    expect(merge(claim, toSnapshot(late, 76_000), 76_000).expired).toBe('b');
   });
 
   it('lifts the limit for a friend whose version has no clocks', () => {
@@ -151,7 +151,7 @@ describe('online clocks', () => {
   it('measures the moves of a friend who sends no times', () => {
     const [host, guest] = opening(0);
     const old = { ...toSnapshot(addMove(guest, 'e7e5', 6000), 6000), times: null, turnMs: 0 };
-    expect(merge(host, old, false, 7000).times).toEqual([0, 6000]);
+    expect(merge(host, old, 7000).times).toEqual([0, 6000]);
   });
 
   it('rejects malformed clocks', () => {
@@ -178,9 +178,9 @@ describe('online clocks', () => {
 
   it('keeps a watcher steady between equal snapshots', () => {
     const [host] = opening();
-    const watching = merge(createState('T', 'guest', 'w', undefined, 0), toSnapshot(host, 2000), false, 2000);
+    const watching = merge(createState('T', 'guest', 'w', undefined, 0), toSnapshot(host, 2000), 2000);
     expect(watching.role).toBe('watcher');
-    expect(merge(watching, toSnapshot(host, 6000), false, 6200)).toBe(watching);
+    expect(merge(watching, toSnapshot(host, 6000), 6200)).toBe(watching);
   });
 });
 
@@ -199,39 +199,39 @@ describe('time for each turn', () => {
     expect(guest.turnLimit).toBe(TURN);
     expect(overrun(guest, 11_000)).toBe(-5000);
     guest = addMove(guest, 'e7e5', 11_000);
-    host = merge(host, toSnapshot(guest, 11_000), false, 11_000);
+    host = merge(host, toSnapshot(guest, 11_000), 11_000);
     expect(overrun(host, 12_000)).toBe(-14_000);
   });
 
   it('accepts a loss from us only if our clock agrees', () => {
     const [host, guest] = opening(0, TURN);
     const early = stop(host, 'expired', 'b', 10_000);
-    expect(merge(guest, toSnapshot(early, 10_000), false, 10_000).expired).toBeNull();
+    expect(merge(guest, toSnapshot(early, 10_000), 10_000).expired).toBeNull();
     const fair = stop(host, 'expired', 'b', 27_000);
-    expect(merge(guest, toSnapshot(fair, 27_000), false, 27_000).expired).toBe('b');
+    expect(merge(guest, toSnapshot(fair, 27_000), 27_000).expired).toBe('b');
   });
 
   it('takes back a claim when a move made within the turn arrives late', () => {
     const [host, guest] = opening(0, TURN);
     const claim = stop(host, 'expired', 'b', 27_000);
     const inTime = addMove(guest, 'e7e5', 14_000);
-    expect(merge(claim, toSnapshot(inTime, 28_000), false, 28_000)).toMatchObject({ expired: null, moves: ['e2e4', 'e7e5'] });
+    expect(merge(claim, toSnapshot(inTime, 28_000), 28_000)).toMatchObject({ expired: null, moves: ['e2e4', 'e7e5'] });
     const late = addMove(guest, 'e7e5', 17_000);
-    expect(merge(claim, toSnapshot(late, 28_000), false, 28_000).expired).toBe('b');
+    expect(merge(claim, toSnapshot(late, 28_000), 28_000).expired).toBe('b');
   });
 
   it('leaves time to answer a move that arrives late, even next to a claim', () => {
     const [host, guest] = opening(0, TURN);
     const unseen = { ...guest, moves: [], times: [], turnAt: 0, floorAt: 0 };
     const claim = stop(host, 'expired', 'b', 26_000);
-    const late = merge(unseen, toSnapshot(claim, 41_000), false, 41_000);
+    const late = merge(unseen, toSnapshot(claim, 41_000), 41_000);
     expect(late).toMatchObject({ moves: ['e2e4'], expired: null });
     expect(overrun(late, 41_000)).toBe(-10_000);
     // Later snapshots with the host's longer count do not take that time back.
-    expect(overrun(merge(late, toSnapshot(host, 45_000), false, 45_000), 45_000)).toBe(-6000);
+    expect(overrun(merge(late, toSnapshot(host, 45_000), 45_000), 45_000)).toBe(-6000);
     // An answer within it counts, although the host had claimed the win.
     const answer = addMove(late, 'e7e5', 48_000);
-    expect(merge(claim, toSnapshot(answer, 48_000), false, 48_000)).toMatchObject({ expired: null, moves: ['e2e4', 'e7e5'] });
+    expect(merge(claim, toSnapshot(answer, 48_000), 48_000)).toMatchObject({ expired: null, moves: ['e2e4', 'e7e5'] });
   });
 
   it('leaves time to answer the first move of a rematch, too', () => {
@@ -241,12 +241,12 @@ describe('time for each turn', () => {
     const next = addMove({ ...host, game: 1, moves: [], times: [] }, 'e2e4', 10_000);
     const claim = stop(next, 'expired', 'b', 36_000);
     for (const [snap, now] of [[toSnapshot(next, 30_000), 30_000], [toSnapshot(claim, 40_000), 40_000]] as const) {
-      const back = merge(away, snap, false, now);
+      const back = merge(away, snap, now);
       expect(back).toMatchObject({ game: 1, moves: ['e2e4'], expired: null, stoppedAt: null });
       expect(overrun(back, now)).toBe(-10_000);
     }
     // Someone who only watches sees the game as the host does.
-    const watcher = merge(createState('T', 'guest', 'w', undefined, 0), toSnapshot(claim, 40_000), false, 40_000);
+    const watcher = merge(createState('T', 'guest', 'w', undefined, 0), toSnapshot(claim, 40_000), 40_000);
     expect(watcher).toMatchObject({ role: 'watcher', expired: 'b' });
   });
 
@@ -254,7 +254,7 @@ describe('time for each turn', () => {
     const [host] = opening(0, TURN);
     const seated = reseat(host, 'V', 40_000);
     expect(overrun(seated, 40_000)).toBe(-TURN);
-    const visitor = merge(createState('V', 'guest', 'w', undefined, 40_000), toSnapshot(seated, 40_000), false, 40_000);
+    const visitor = merge(createState('V', 'guest', 'w', undefined, 40_000), toSnapshot(seated, 40_000), 40_000);
     expect([visitor.role, overrun(visitor, 41_000)]).toEqual(['guest', 1000 - TURN]);
     // The host's own turn keeps running.
     const mine = { ...host, moves: ['e2e4', 'e7e5'], times: [0, 0] };
@@ -281,18 +281,18 @@ describe('time for each turn', () => {
 
 describe('style of an online game', () => {
   const host = createState('H', 'host', 'w', undefined, 0, 'magic');
-  const guest = merge(createState('G', 'guest', 'w', undefined, 0), toSnapshot(host, 0), false, 0);
+  const guest = merge(createState('G', 'guest', 'w', undefined, 0), toSnapshot(host, 0), 0);
 
   it('gives the guest the witchcraft of the host, until the guest chooses', () => {
     expect(roomStyle(guest, 'classic')).toBe('magic');
     const chosen = { ...guest, ownStyle: 'classic' as const };
     expect(roomStyle(chosen, 'classic')).toBe('classic');
-    expect(roomStyle(merge(chosen, toSnapshot(host, 0), false, 0), 'classic')).toBe('classic');
+    expect(roomStyle(merge(chosen, toSnapshot(host, 0), 0), 'classic')).toBe('classic');
     expect(toSnapshot(chosen)).not.toHaveProperty('ownStyle');
   });
 
   it('leaves guests their own look when the host plays the classic one', () => {
-    const plain = merge(guest, toSnapshot({ ...host, style: 'classic' }, 0), false, 0);
+    const plain = merge(guest, toSnapshot({ ...host, style: 'classic' }, 0), 0);
     expect([roomStyle(plain, 'magic'), roomStyle(plain, 'classic')]).toEqual(['magic', 'classic']);
   });
 
@@ -307,6 +307,6 @@ describe('style of an online game', () => {
 
   it('never lets a guest change the look of the host', () => {
     const plain = { ...host, style: 'classic' as const };
-    expect(roomStyle(merge(plain, toSnapshot(guest, 0), false, 0), 'magic')).toBe('classic');
+    expect(roomStyle(merge(plain, toSnapshot(guest, 0), 0), 'magic')).toBe('classic');
   });
 });

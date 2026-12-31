@@ -24,10 +24,11 @@ const AWAY_AFTER_MS = 13_000;
 const FAILING_AFTER_MS = 8000;
 const SLEPT_AFTER_MS = 10_000;
 const VACANT_AFTER_MS = 20_000;
-const CATCH_UP_MS = 5000;
 /** How long to wait for a friend who is gone, or whose move may be on its way, before claiming a win on time. */
 export const CLAIM_AFTER_MS = 10_000;
 const storageKey = (secret: string): string => `gambit.room.${secret}`;
+/** Where `caughtUpAt` is kept. Apart from the state, which another tab may have moved on. */
+const caughtUpKey = (secret: string): string => `${storageKey(secret)}.caughtUpAt`;
 
 export interface Presence {
   /** This device reaches at least one relay. */
@@ -55,28 +56,31 @@ export class Room {
   private hiddenAt = 0;
   /** When messages could last have started flowing, so silence before it means nothing. */
   private listeningSince = Infinity;
-  /** Until when a peer may restore moves this device lost. Never, for a new game. */
-  private catchUpUntil: number;
+  /** When this device last looked around. A long gap means it slept, or its timers were held back. */
+  private lookedAt = Date.now();
+  private awakeSince = Date.now();
+  /** Any move the friend made before this would have reached us by then. */
+  private caughtUpAt: number;
   private timer = 0;
   private closed = false;
 
-  private constructor(secret: string, state: RoomState, reopened: boolean) {
+  private constructor(secret: string, state: RoomState) {
     this.secret = secret;
     this.state = state;
-    this.catchUpUntil = reopened ? Infinity : 0;
+    this.caughtUpAt = Number(storage.get(caughtUpKey(secret)) ?? 0);
   }
 
   static create(hostColor: Color, rules: Rules, style: Style): Room {
     const state = createState(crypto.randomUUID(), 'host', hostColor, rules, Date.now(), style);
-    return new Room(createSecret(), state, false);
+    return new Room(createSecret(), state);
   }
 
   /** Opens an invite. Returns to the same seat if this device already has one. */
   static join(secret: string): Room {
     const fresh = createState(crypto.randomUUID(), 'guest', 'w');
     const saved = storage.get(storageKey(secret));
-    if (!saved) return new Room(secret, fresh, false);
-    return new Room(secret, restoreState(fresh, JSON.parse(saved) as Partial<RoomState>), true);
+    if (!saved) return new Room(secret, fresh);
+    return new Room(secret, restoreState(fresh, JSON.parse(saved) as Partial<RoomState>));
   }
 
   /** Notes a look picked in the menu for a game this device joined. A host's look is read when the game opens. */
@@ -107,6 +111,7 @@ export class Room {
     addEventListener('online', this.onOnline);
     addEventListener('storage', this.onStorage);
     this.timer = window.setInterval(() => {
+      this.look();
       void this.publish();
       this.updatePresence(this.relay.connected);
     }, HEARTBEAT_MS);
@@ -166,12 +171,14 @@ export class Room {
   async cancel(): Promise<void> {
     this.state = { ...this.state, closed: true };
     storage.remove(storageKey(this.secret));
+    storage.remove(caughtUpKey(this.secret));
     await this.publish();
     this.close(true);
   }
 
   /** Stops syncing. The seat and the game stay stored. */
   close(flush = false): void {
+    if (!this.state.closed) this.keepCaughtUpAt();
     this.closed = true;
     window.clearInterval(this.timer);
     document.removeEventListener('visibilitychange', this.onVisibility);
@@ -183,6 +190,8 @@ export class Room {
   private readonly onVisibility = (): void => {
     if (document.hidden) {
       this.hiddenAt = Date.now();
+      // A reload or a closed tab hides the page first.
+      this.keepCaughtUpAt();
       return;
     }
     if (Date.now() - this.hiddenAt > SLEPT_AFTER_MS) this.relay.restart();
@@ -199,9 +208,9 @@ export class Room {
     const newer = theirs.game > game || (theirs.game === game && theirs.moves.length > moves.length);
     const ended = theirs.game === game && ((theirs.resigned && !resigned) || (theirs.expired && !expired));
     if (!newer && !ended) {
-      // Rules may change without a move. Both tabs publish, so they have to agree.
-      const { tips, limit, turnLimit, style, ownStyle } = theirs;
-      const shared = { tips, limit, turnLimit, style, ownStyle };
+      // Rules may change without a move, and so may the wish for a rematch. Both tabs publish, so they have to agree.
+      const { tips, limit, turnLimit, style, ownStyle, rematch } = theirs;
+      const shared = { tips, limit, turnLimit, style, ownStyle, rematch };
       const same = (Object.keys(shared) as (keyof typeof shared)[]).every((key) => shared[key] === this.state[key]);
       if (theirs.game !== game || same) return;
       this.state = { ...this.state, ...shared };
@@ -243,9 +252,27 @@ export class Room {
       this.lastHeard = Date.now();
       this.updatePresence(this.relay.connected);
     }
-    const next = merge(this.state, snap, Date.now() < this.catchUpUntil);
-    if (this.catchUpUntil === Infinity) this.catchUpUntil = Date.now() + CATCH_UP_MS;
+    this.look();
+    const next = merge(this.state, snap, Date.now(), this.caughtUpAt);
     if (next !== this.state) this.commit(next);
+  }
+
+  /**
+   * Moves `caughtUpAt` on while this device is awake and connected. After a gap
+   * only the time before it is certain: a sleeping phone looks connected until
+   * it finds out otherwise.
+   */
+  private look(): void {
+    const now = Date.now();
+    const gap = now - this.lookedAt > SLEPT_AFTER_MS;
+    if (this.upToDate && now - this.awakeSince > CLAIM_AFTER_MS) this.caughtUpAt = gap ? this.lookedAt : now;
+    if (gap) this.awakeSince = now;
+    this.lookedAt = now;
+  }
+
+  private keepCaughtUpAt(): void {
+    this.look();
+    storage.set(caughtUpKey(this.secret), String(this.caughtUpAt));
   }
 
   private updatePresence(connected: boolean): void {
