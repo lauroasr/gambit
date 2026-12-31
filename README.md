@@ -64,3 +64,7 @@ Each phone measures its own player's moves and sends the times along, so clocks 
 The brokers are free public services with no uptime promise. To use your own, change `BROKERS` in `src/net/relay.ts`.
 
 Anyone with the link can read the game, and the first person to open it takes the seat, so send it only to the person you want to play. Everyone with the link shares one key, so a watcher with a modified client could pose as a player; that would need signing keys per player.
+
+## License
+
+[MIT](LICENSE): use it as you like, and keep the copyright notice.
