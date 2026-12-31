@@ -4,6 +4,8 @@
 
 **[Play it now](https://lauroasr.github.io/gambit/)**
 
+![Half a minute of Gambit: a dragon breathes fire, a witch casts a spell, and the pieces fight on the board](docs/gambit.gif)
+
 ![A game in the witchcraft style, with a dragon flying around the board](docs/witchcraft.jpg)
 
 Whoever creates a game sets the rules:
